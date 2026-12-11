@@ -129,7 +129,7 @@ def compounding() -> None:
     import tempfile
 
     from tactics.llm import ScriptedClient
-    from tactics.playbooks.agent_sdk import brief_lessons, run_and_learn, work_queue_goal
+    from tactics.playbooks.agent_sdk import run_and_learn, work_queue_goal
 
     root = tempfile.mkdtemp(prefix="tactics-demo-compound-")
     git = lambda *a: subprocess.run(["git", *a], cwd=root, capture_output=True, check=True)

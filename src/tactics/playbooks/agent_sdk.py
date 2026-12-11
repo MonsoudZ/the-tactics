@@ -25,7 +25,8 @@ Four seams do the joining, and each one is a contract that already existed:
     rather than ``can_use_tool`` for a reason the first live run taught us the
     hard way — see :class:`GateBridge`.)
   * **Budget** — ``Outcome.cost`` carries the run's dollar estimate, so
-    ``Budget(max_cost=5.00)`` is a real ceiling on an autonomous swarm.
+    ``Budget(max_cost=5.00)`` allocates provider spending thresholds per worker.
+    In-flight requests may overshoot; this is not a hard billing guarantee.
 
 **Reward is measured, never reported.** The agent's own account of its work is
 exactly what we don't trust: reward comes from re-running the repo's check
@@ -46,6 +47,7 @@ without it.
 
 from __future__ import annotations
 
+import math
 import os
 import re
 import shutil
@@ -53,8 +55,10 @@ import subprocess
 import tempfile
 import threading
 import uuid
-from dataclasses import dataclass, field
-from typing import Any, Callable
+from collections.abc import Callable
+from copy import copy
+from dataclasses import dataclass, field, replace
+from typing import Any
 
 try:                        # advisory locks: POSIX only, and optional here
     import fcntl
@@ -71,8 +75,9 @@ from ..core.outcome import Outcome
 from ..core.policy import Policy, UCBPolicy, WithoutReplacement
 from ..core.tactic import Tactic
 from ..core.target import Target
-from ..llm.client import extract_json
+from ..llm.client import SdkClient, extract_json
 from ..llm.scribe import Scribe
+from .verification import TEST_PATH, VerificationPolicy
 
 # Where a repo's accumulated experience lives. Numeric memory (which brief wins
 # where) and verbal memory (what past runs learned) sit side by side, inside the
@@ -100,45 +105,43 @@ READ_ONLY_TOOLS = frozenset(
 # repo: the diff is inspectable and revertible before anything is committed.
 EDIT_TOOLS = frozenset({"Write", "Edit", "MultiEdit", "NotebookEdit"})
 
-# Bash commands that leave the workspace — push somewhere, destroy history, or
-# install something. These are the ones a human should see.
-_IRREVERSIBLE_BASH = [
-    re.compile(p)
-    for p in (
-        r"\brm\s+(-\w+\s+)*-\w*[rf]",
-        r"\bgit\s+push\b",
-        r"\bgit\s+reset\s+--hard\b",
-        r"\bgit\s+clean\b",
-        r"\bgit\s+commit\b",
-        r"\bsudo\b",
-        r"\bcurl\b[^|]*\|\s*(ba)?sh",
-        r"\bdd\s+if=",
-        r"\bmkfs\b",
-        r"\bchmod\s+777\b",
-        r"\b(npm|pip|gem|cargo)\s+publish\b",
-        r"\b(docker|kubectl|terraform|aws|gcloud)\b",
-        r"\bgh\s+(pr|release)\b",
-        r">\s*/dev/(sd|nvme)",
-    )
-]
+
+def _workspace_edit(input_data: dict[str, Any], workspace: str | None,
+                    cwd: str | None = None) -> bool:
+    """Only known paths inside the checkout are eligible for auto-approval."""
+    path = input_data.get("file_path") or input_data.get("notebook_path")
+    if not workspace or not isinstance(path, str) or not path or "\x00" in path:
+        return False
+    root = os.path.realpath(workspace)
+    joined = os.path.join(os.path.realpath(cwd or workspace), path)
+    absolute = os.path.abspath(joined)
+    # Resolve before collapsing '..': link/../file follows the link first in
+    # the filesystem and can escape even when its lexical path looks local.
+    resolved = os.path.realpath(joined)
+    try:
+        if any(os.path.commonpath((root, p)) != root for p in (absolute, resolved)):
+            return False
+    except ValueError:
+        return False
+    # A worktree's .git file points to shared repository metadata. Never treat
+    # changes to that metadata as ordinary, reversible file edits.
+    return all(".git" not in os.path.relpath(p, root).lower().split(os.sep)
+               for p in (absolute, resolved))
 
 
-def classify_tool_call(tool_name: str, input_data: dict[str, Any]) -> tuple[bool, str]:
-    """Judge one tool call: ``(reversible, risk)`` for the :class:`Proposal`.
+def classify_tool_call(
+    tool_name: str, input_data: dict[str, Any], *, workspace: str | None = None,
+    cwd: str | None = None,
+) -> tuple[bool, str]:
+    """Classify calls conservatively; shell execution always requires approval.
 
-    Fail-closed on anything unrecognized — an unknown tool is treated as
-    irreversible and high risk, so a ``PolicyGate`` escalates it instead of
-    waving it through. A new SDK tool should have to earn its way onto a list.
+    A shell command can run arbitrary code, including through tests or scripts.
+    No denylist can prove it reversible or contained within a git worktree.
     """
     if tool_name in READ_ONLY_TOOLS:
         return True, "low"
-    if tool_name in EDIT_TOOLS:
+    if tool_name in EDIT_TOOLS and _workspace_edit(input_data, workspace, cwd):
         return True, "low"
-    if tool_name == "Bash":
-        cmd = str(input_data.get("command", ""))
-        if any(p.search(cmd) for p in _IRREVERSIBLE_BASH):
-            return False, "high"
-        return True, "medium"
     return False, "high"
 
 
@@ -205,14 +208,17 @@ class GateBridge:
             self.denied.append(tool_name)
             return False, "no approval gate wired — denying"
 
-        reversible, risk = classify_tool_call(tool_name, input_data)
+        reversible, risk = classify_tool_call(
+            tool_name, input_data, workspace=getattr(self.ctx.target, "checkout_root", None),
+            cwd=getattr(self.ctx.target, "path", None),
+        )
         detail: dict[str, Any] = {"tool": tool_name}
         if agent:
             detail["agent"] = agent
         if tool_name == "Bash":
-            detail["command"] = str(input_data.get("command", ""))[:200]
-        elif "file_path" in input_data:
-            detail["file_path"] = str(input_data["file_path"])
+            detail["command"] = str(input_data.get("command", ""))
+        elif "file_path" in input_data or "notebook_path" in input_data:
+            detail["file_path"] = str(input_data.get("file_path") or input_data.get("notebook_path", ""))
 
         # commit=None on purpose: the gate is deciding *permission*, and the SDK
         # performs the action. Submitting still journals the decision.
@@ -232,7 +238,7 @@ class GateBridge:
     def as_hook(self) -> Callable[..., Any]:
         """Return the async PreToolUse hook callback — the un-shadowable seam."""
 
-        async def pre_tool_use(hook_input, tool_use_id, context):  # noqa: ANN001 - SDK contract
+        async def pre_tool_use(hook_input, tool_use_id, context):
             approved, reason = self.decide(
                 hook_input.get("tool_name", ""),
                 hook_input.get("tool_input") or {},
@@ -252,7 +258,7 @@ class GateBridge:
         return pre_tool_use
 
 
-def _roster_error(spec: "BriefSpec") -> str:
+def _roster_error(spec: BriefSpec) -> str:
     """Why this brief cannot do what it says, or ``""`` if it can.
 
     Found live: `ReviewedSwarm` listed "Task" as its delegation tool, but the
@@ -283,12 +289,12 @@ class BriefSpec:
     agents: dict[str, dict[str, Any]] = field(default_factory=dict)
     permission_mode: str = "default"
     max_turns: int | None = None
+    max_budget_usd: float | None = None
     model: str | None = None
 
 
 # Which files in a patch are its tests. A heuristic, and named as one: a repo
 # that spells them differently gets "could not tell", never a confident guess.
-TEST_PATH = re.compile(r"(^|/)(tests?|spec)/|_(test|spec)\.[a-z]+$|(^|/)test_[^/]+$")
 
 WORKTREE_ROOT_PREFIX = "tactics-worktrees-"
 OWNER_LOCK = ".owner.lock"
@@ -416,7 +422,7 @@ class AgentRun:
     error: str = ""
 
 
-def _sdk_runner(brief: str, spec: BriefSpec, bridge: GateBridge | None, ws: "AgentWorkspace") -> AgentRun:
+def _sdk_runner(brief: str, spec: BriefSpec, bridge: GateBridge | None, ws: AgentWorkspace) -> AgentRun:
     """Run a real SDK agent. Lazy-imports ``claude_agent_sdk``.
 
     Three things here are the difference between a gate and the appearance of one,
@@ -435,8 +441,8 @@ def _sdk_runner(brief: str, spec: BriefSpec, bridge: GateBridge | None, ws: "Age
     exactly the tactic most able to run away with the bill. (That field is a
     client-side estimate — good for budgeting, not for billing anyone.)
 
-    Options are filtered to the fields the installed ``ClaudeAgentOptions``
-    actually declares, so a version skew drops an option instead of raising.
+    Optional settings are filtered to the installed SDK fields. Missing required
+    hooks, environment overrides, or spending limits refuse execution.
     """
     import asyncio
     from dataclasses import fields as dataclass_fields
@@ -455,6 +461,8 @@ def _sdk_runner(brief: str, spec: BriefSpec, bridge: GateBridge | None, ws: "Age
         "cwd": ws.path,
         "max_turns": spec.max_turns,
         "model": spec.model or ws.model,
+        "env": dict(ws.env),
+        "max_budget_usd": spec.max_budget_usd,
     }
     if spec.agents:
         wanted["agents"] = {
@@ -466,6 +474,17 @@ def _sdk_runner(brief: str, spec: BriefSpec, bridge: GateBridge | None, ws: "Age
         wanted["hooks"] = {"PreToolUse": [HookMatcher(hooks=[bridge.as_hook()])]}
 
     known = {f.name for f in dataclass_fields(ClaudeAgentOptions)}
+    required = {"cwd"}
+    if bridge is not None:
+        required.add("hooks")
+    if ws.env:
+        required.add("env")
+    if spec.max_budget_usd is not None:
+        if not math.isfinite(spec.max_budget_usd) or spec.max_budget_usd <= 0:
+            return AgentRun(error="refused: SDK budget must be finite and positive")
+        required.add("max_budget_usd")
+    if missing := required - known:
+        return AgentRun(error=f"SDK lacks required options: {', '.join(sorted(missing))}; upgrade it")
     options = ClaudeAgentOptions(
         **{k: v for k, v in wanted.items() if v is not None and k in known}
     )
@@ -528,15 +547,18 @@ class AgentWorkspace(Target):
         path: str = ".",
         *,
         check: list[str] | None = None,
-        runner: Callable[[str, BriefSpec, "GateBridge | None", "AgentWorkspace"], AgentRun] | None = None,
+        runner: Callable[[str, BriefSpec, GateBridge | None, AgentWorkspace], AgentRun] | None = None,
         shell: Callable[[list[str]], tuple[int, str]] | None = None,
         model: str | None = None,
         isolate: bool = False,
         patch_dir: str | None = None,
         gauge: Callable[[str], tuple[bool, str]] | None = None,
         provision: Callable[[int, str], Resource] | None = None,
+        verification: VerificationPolicy | None = None,
+        command_timeout: float = 1800,
     ) -> None:
         self.path = path
+        self.command_timeout = command_timeout
         self.check = list(check) if check else ["python3", "-m", "pytest", "-q"]
         self.model = model
         self.isolate = isolate
@@ -549,6 +571,7 @@ class AgentWorkspace(Target):
         # It is *ours*, not the agent's — which is the whole point for feature
         # work, where the agent otherwise writes the test that grades it.
         self.gauge = gauge
+        self.verification = verification
         # Called once per ant with (index, worktree path). Without it, parallel
         # ants share whatever lives outside the tree.
         self.provision = provision
@@ -613,7 +636,7 @@ class AgentWorkspace(Target):
 
     # --- per-ant isolation ---------------------------------------------------
 
-    def session(self, task: Any = None) -> "AgentWorkspace":
+    def session(self, task: Any = None) -> AgentWorkspace:
         """Hand this ant its own git worktree, so parallel ants can't collide.
 
         Without this, ``max_workers > 1`` means several agents editing one working
@@ -640,7 +663,7 @@ class AgentWorkspace(Target):
             child.env = dict(resource.env)
         return child
 
-    def _add_worktree(self, *, prefix: str = "wt") -> "AgentWorkspace":
+    def _add_worktree(self, *, prefix: str = "wt") -> AgentWorkspace:
         """A detached checkout of HEAD, as a workspace in its own right.
 
         In a monorepo the checkout is still the whole repository — git offers no
@@ -684,6 +707,8 @@ class AgentWorkspace(Target):
             shell=self._shell if self._custom_shell else None,
             model=self.model,
             gauge=self.gauge,
+            verification=self.verification,
+            command_timeout=self.command_timeout,
         )
         child.env = dict(self.env)
         child.root = self
@@ -722,10 +747,25 @@ class AgentWorkspace(Target):
         except RuntimeError as exc:
             return PatchTrial(applies=False, passes=False, detail=str(exc))
         try:
+            # A failing baseline cannot prove that the new tests detect a change.
+            baseline_code, baseline_out = scratch.run(scratch.check)
+            if baseline_code != 0:
+                return PatchTrial(applies=False, passes=False,
+                                  detail="proof baseline does not pass: " + baseline_out[-200:])
             applied, out = scratch.apply_patch(Patch(task=patch.task, text=subset, files=tests))
             if not applied:
                 return PatchTrial(applies=False, passes=False, detail=out.strip()[-300:])
-            passed, _output = scratch.verify()
+            # Do not include the task gauge here: an unmet feature metric is
+            # not evidence that its tests fail without its implementation.
+            code, output = scratch.run(scratch.check)
+            from .checks import Attempt, Check
+            measured = Attempt(Check(scratch.check, "proof", "given"), code, output)
+            infrastructure = (code in (5, 126, 127) or code < 0 or measured.unavailable
+                              or "TimeoutExpired" in output or "timed out" in output.lower())
+            passed = code == 0
+            if infrastructure:
+                return PatchTrial(applies=True, passes=False,
+                                  detail="proof check could not run: " + output[-200:])
             return PatchTrial(
                 applies=True,
                 passes=not passed,          # failing here is the *good* outcome
@@ -770,7 +810,7 @@ class AgentWorkspace(Target):
             self.discarded.extend(p for p in self.patches if p is not patch)
             self.patches = []
 
-    def release(self, session: "Target") -> None:
+    def release(self, session: Target) -> None:
         """Lift the work out as a patch, archive it, then remove the worktree.
 
         The order is the point. Until this runs, the only copy of an ant's work
@@ -787,7 +827,7 @@ class AgentWorkspace(Target):
         if getattr(session, "_resource", None) is not None:
             try:
                 session._resource.release()
-            except Exception:  # noqa: BLE001 - a leaked resource is not worth losing a patch
+            except Exception:  # noqa: BLE001, S110 - preserve the patch if resource cleanup fails
                 pass
             session._resource = None
         if patch:
@@ -856,7 +896,7 @@ class AgentWorkspace(Target):
         if fcntl is None:   # pragma: no cover - Windows
             return
         try:
-            handle = open(os.path.join(root, OWNER_LOCK), "w", encoding="utf-8")
+            handle = open(os.path.join(root, OWNER_LOCK), "w", encoding="utf-8")  # noqa: SIM115 - held for workspace lifetime
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:     # pragma: no cover - an unlockable temp dir
             return
@@ -941,7 +981,7 @@ class AgentWorkspace(Target):
         try:
             environment = {**os.environ, **self.env} if self.env else None
             p = subprocess.run(cmd, cwd=self.path, capture_output=True, text=True,
-                               timeout=1800, env=environment)
+                               timeout=self.command_timeout, env=environment, check=False)
             return p.returncode, (p.stdout or "") + (p.stderr or "")
         except FileNotFoundError:
             return 127, f"command not found: {cmd[0]}"
@@ -1002,13 +1042,21 @@ class AgentWorkspace(Target):
         gameable — a suite that stays green proves nothing was broken, and a
         metric that moves proves nothing was preserved.
         """
+        if self.verification is not None:
+            issues = self.verification.inspect(self)
+            if issues:
+                return False, "verification rejected: " + "; ".join(issues)
         code, out = self.run(self.check)
         if code != 0:
             return False, out
-        if self.gauge is None:
-            return True, out
-        met, detail = self.gauge(self.path)
-        return met, f"{out}\ncheck passed; {detail}"
+        if self.gauge is not None:
+            met, detail = self.gauge(self.path)
+            if not met:
+                return False, f"{out}\ncheck passed; {detail}"
+        if self.verification is not None:
+            met, detail = self.verification.evaluate(self)
+            return met, f"{out}\n{detail}"
+        return True, out
 
     # --- the agent seam ------------------------------------------------------
 
@@ -1090,11 +1138,18 @@ class BriefTactic(Tactic):
             return Outcome(success=False, reward=0.0, notes=f"misconfigured brief: {broken}")
         bridge = GateBridge(ctx, self.spec.allowed_tools)
         # Stamp the session so the patch it yields says which brief wrote it.
-        setattr(ctx.target, "produced_by", self.name)
+        ctx.target.produced_by = self.name
         before_snapshot = ctx.target.snapshot()
         before_files = set(ctx.target.changed_files())
         brief = self._with_lessons(self.build_brief(ctx), ctx)
-        run = ctx.target.run_agent(brief, self.spec, bridge)
+        spec = self.spec
+        allowance = getattr(ctx, "cost_limit", None)
+        if allowance is not None:
+            if not math.isfinite(allowance) or allowance <= 0:
+                return Outcome.loss(notes="no cost allowance available")
+            limit = min(allowance, spec.max_budget_usd) if spec.max_budget_usd is not None else allowance
+            spec = replace(spec, max_budget_usd=limit)
+        run = ctx.target.run_agent(brief, spec, bridge)
         cost = run.cost_usd
         metrics = {
             "tools": len(run.tools_used),
@@ -1103,6 +1158,7 @@ class BriefTactic(Tactic):
             "input_tokens": run.input_tokens,
             "output_tokens": run.output_tokens,
             "models": len(run.models),
+            "model_names": list(run.models),
         }
 
         journal = getattr(ctx, "journal", None)
@@ -1274,7 +1330,7 @@ class ApplyBestPatch(Tactic):
         super().__init__(name=name)
         self.judge = judge
 
-    def _repo(self, ctx: Any) -> "AgentWorkspace":
+    def _repo(self, ctx: Any) -> AgentWorkspace:
         # Reach past an isolated session: landing is a change to the real tree.
         return getattr(ctx.target, "root", ctx.target)
 
@@ -1373,7 +1429,7 @@ class ApplyBestPatch(Tactic):
                              f"{len(candidates) - 1} alternative(s) discarded")
 
 
-def land_best_patch(target: "AgentWorkspace", *, gate: Any = None, judge: Any = None,
+def land_best_patch(target: AgentWorkspace, *, gate: Any = None, judge: Any = None,
                     journal: Any = None, goal: Goal | None = None) -> Outcome:
     """Run :class:`ApplyBestPatch` once, outside a colony. Returns its Outcome."""
     from ..core.approval import AutoApprove
@@ -1444,7 +1500,7 @@ def verification_critic() -> FunctionCritic:
         # that never ran), and calling that "the fix" is the self-report this
         # whole playbook exists to distrust.
         if not passed:
-            reason = "check re-run confirms it is still failing"
+            reason = "check re-run confirms it is still failing: " + output.strip()[-400:]
         elif outcome.metrics.get("changed_files"):
             reason = "check re-run confirms the fix"
         else:
@@ -1479,7 +1535,7 @@ class BriefScribe(Scribe):
     and wastes turns on one-liners" — so the standings go in the evidence.
     """
 
-    def __init__(self, client, store, *, memory: MemoryStore | None = None, **kw) -> None:  # noqa: ANN001
+    def __init__(self, client, store, *, memory: MemoryStore | None = None, **kw) -> None:
         super().__init__(client, store, **kw)
         self.memory = memory
 
@@ -1499,7 +1555,7 @@ class BriefScribe(Scribe):
             for e in rows[:12]
         )
 
-    def build_prompt(self, result, playbook: str | None) -> str:  # noqa: ANN001
+    def build_prompt(self, result, playbook: str | None) -> str:
         return (
             f"{super().build_prompt(result, playbook)}\n\n"
             f"Brief standings so far (numeric memory):\n{self.scoreboard()}\n\n"
@@ -1536,9 +1592,20 @@ def run_and_learn(colony: Colony, goal: Goal, *, client: Any = None, lessons: Le
             journal.record("scribe.skipped",
                            reason="no client" if client is None else "no lesson store")
         return result, []
+    if colony.budget and colony.budget.max_cost is not None:
+        if colony.budget.exhausted() or not isinstance(client, SdkClient):
+            result.journal.record("scribe.skipped", reason=(
+                "budget exhausted" if colony.budget.exhausted()
+                else "cost-limited learning requires SdkClient"))
+            return result, []
+        client = copy(client)
+        client.budget = colony.budget
+    before = colony.budget.spent if colony.budget else 0.0
     written = BriefScribe(client, store, memory=colony.memory).distill(
         result, playbook=getattr(colony.target, "name", None)
     )
+    if colony.budget:
+        result.journal.record("scribe.cost", cost_usd=colony.budget.spent - before)
     return result, written
 
 
@@ -1606,7 +1673,7 @@ def build_delivery_colony(
             if getattr(tactic, "lessons", "unset") is None:
                 tactic.lessons = lessons
 
-    def plan(goal, board, target):  # noqa: ANN001
+    def plan(goal, board, target):
         if board.tasks:
             return []
         # One task per worker: with isolation these run as independent attempts at

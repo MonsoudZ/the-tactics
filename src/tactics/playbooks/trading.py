@@ -359,12 +359,12 @@ class RiskLimits(ApprovalGate):
                     f"{self.max_position_value:,.2f} limit")
         return ""
 
-    def decide(self, proposal: Proposal, ctx) -> bool:  # noqa: ANN001
+    def decide(self, proposal: Proposal, ctx) -> bool:
         if self.breach(proposal.detail):
             return False
         return self.inner.decide(proposal, ctx)
 
-    def submit(self, proposal: Proposal, ctx=None) -> GateResult:  # noqa: ANN001
+    def submit(self, proposal: Proposal, ctx=None) -> GateResult:
         reason = self.breach(proposal.detail)
         if reason:
             journal = getattr(ctx, "journal", None)

@@ -17,8 +17,8 @@ def _ctx(target, file):
 def test_review_reports_findings(tmp_path):
     (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
     client = ScriptedClient([
-        '{"findings": [{"severity": "high", "kind": "bug", "line": 1, "message": "boom"}],'
-        ' "summary": "one bug"}'
+        ('{"findings": [{"severity": "high", "kind": "bug", "line": 1, "message": "boom"}],'
+        ' "summary": "one bug"}')
     ])
     out = CodeReview("rev", client).execute(_ctx(CodeRepo(str(tmp_path)), "a.py"))
     assert out.success is False           # a high-severity finding fails the file

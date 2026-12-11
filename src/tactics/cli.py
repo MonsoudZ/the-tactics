@@ -9,23 +9,22 @@ that decides the reward. So this is a front door, not a new capability.
 
 What it does: cuts a git worktree per agent, sends each a different brief, runs
 them in parallel, verifies each one *in its own tree* by running your check,
-prints the scoreboard and the candidate patches, and leaves your repository
-untouched. Landing a patch is a separate, deliberate ``--apply``.
+prints the scoreboard and the candidate patches. Landing a patch is a separate,
+deliberate ``--apply``; checks and explicitly approved tools can have side effects.
 
 Three postures, and the default is the careful one:
 
-  * default — agents edit and run commands freely inside their own worktrees;
-    anything irreversible (a push, an ``rm -rf``, a tool nobody classified) is
-    escalated, which means a prompt if you are at a terminal and a refusal if
-    you are not;
-  * ``--yes`` — approve everything, still inside the worktrees;
-  * ``--dry-run`` — the agents may read and reason but cannot write a byte, and
-    the journal records the change they *wanted* to make.
+  * default — contained file edits auto-approve; shell commands, external paths,
+    Git metadata edits and unknown tools require approval (deny without a TTY);
+  * ``--yes`` — approve all agent tool calls; worktrees are not a sandbox;
+  * ``--dry-run`` — deny agent writes and shell commands. Framework checks and
+    artifact persistence still run.
 """
 
 from __future__ import annotations
 
 import argparse
+import math
 import os
 import re
 import shlex
@@ -33,8 +32,8 @@ import shutil
 import signal
 import subprocess
 import sys
-import threading
 import tempfile
+import threading
 import time
 from typing import Any
 
@@ -49,13 +48,13 @@ from .playbooks.agent_sdk import (
     work_queue_goal,
 )
 
-# Edits and ordinary commands flow; a push, a wipe or an unclassified tool stops.
+# Only contained edits auto-approve; shell commands require an explicit decision.
 _ROUTINE = ("low", "medium")
 
 
 def _git(repo: str, *args: str) -> tuple[int, str]:
     try:
-        p = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, timeout=60)
+        p = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, timeout=60, check=False)
         return p.returncode, (p.stdout or "") + (p.stderr or "")
     except Exception as exc:  # noqa: BLE001
         return 1, repr(exc)
@@ -132,14 +131,14 @@ def _read(path: str) -> str:
 _PROMPT = threading.Lock()
 
 
-def _describe(proposal) -> str:  # noqa: ANN001
+def _describe(proposal) -> str:
     """What is actually being asked for — "tool call: Bash" is not a question."""
     detail = getattr(proposal, "detail", None) or {}
     what = detail.get("command") or detail.get("file_path") or ""
     return f"{proposal.action}{f'  {what}' if what else ''}"
 
 
-def _ask(proposal, ctx) -> bool:  # noqa: ANN001
+def _ask(proposal, ctx) -> bool:
     """Escalation for the default posture: prompt at a terminal, refuse otherwise.
 
     Serialized, because this is reached from each ant's own thread. With
@@ -176,7 +175,7 @@ def _scribe_client() -> tuple[Any, str]:
         return None, f"tactics[llm] not installed ({exc})"
 
     try:
-        import claude_agent_sdk  # noqa: F401, PLC0415 - presence check only
+        import claude_agent_sdk  # noqa: F401 - presence check only
     except ImportError:
         pass
     else:
@@ -197,7 +196,7 @@ def build_parser() -> argparse.ArgumentParser:
         description="Point the brain at a repository: competing briefs, verified reward, "
                     "gated writes, and memory that compounds across runs.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="Your repository is never written to unless you pass --apply.",
+        epilog="Candidate patches are applied only with --apply. Worktrees are not a sandbox.",
     )
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     p.add_argument("repo", help="path to the git repository to work on")
@@ -207,11 +206,16 @@ def build_parser() -> argparse.ArgumentParser:
                    help="the command that decides success. This *is* the reward — a wrong "
                         "one measures the wrong thing. Detected from the repo when omitted, "
                         "and proven to run either way before anything is spent")
+    p.add_argument("--acceptance-check", default=None,
+                   help="independent task check; must fail before the change and pass after it")
+    p.add_argument("--allow-path", action="append", default=[], metavar="GLOB",
+                   help="allowed changed paths relative to the git root (repeatable)")
     p.add_argument("--agents", type=int, default=1, metavar="N",
                    help="how many agents to run in parallel, each in its own worktree")
     p.add_argument("--rounds", type=int, default=1, help="attempts per agent (default: 1)")
     p.add_argument("--budget", type=float, default=5.00, metavar="USD",
-                   help="hard ceiling on spend (default: $%(default).2f)")
+                   help="SDK spending threshold shared across agents and learning "
+                        "(default: $%(default).2f; in-flight requests may exceed it)")
     p.add_argument("--max-turns", type=int, default=None, metavar="N",
                    help="cap each agent's turns; fewer turns means less exploring")
     p.add_argument("--model", default=None, help="model for the agents (default: the SDK's)")
@@ -277,7 +281,7 @@ def _prepare_tactics_dir(repo: str) -> None:
 def _tactics_dir_status(repo: str) -> str:
     """Whether the user has decided about `.tactics/` yet: ignored, tracked, loose."""
     def git(*args: str):
-        return subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True)
+        return subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, check=False)
 
     try:
         if git("check-ignore", "-q", ".tactics").returncode == 0:
@@ -289,7 +293,7 @@ def _tactics_dir_status(repo: str) -> str:
     return "loose"
 
 
-def _diagnose(errors: list[str], args) -> str:  # noqa: ANN001
+def _diagnose(errors: list[str], args) -> str:
     """Turn the agent's error into the thing to actually do about it, if we can."""
     joined = " ".join(errors).lower()
     if "not installed" in joined or "no module named" in joined:
@@ -302,7 +306,7 @@ def _diagnose(errors: list[str], args) -> str:  # noqa: ANN001
     return ""
 
 
-def _from_report(repo: str, args) -> tuple[int | None, Any]:  # noqa: ANN001
+def _from_report(repo: str, args) -> tuple[int | None, Any]:
     """Print the report, or pick the job the user asked for out of it.
 
     Returns (exit code, job). An exit code means stop; a job means carry on and
@@ -351,11 +355,11 @@ def _test_database(repo: str) -> str | None:
         return None
     from .playbooks.resources import _psql
 
-    exists, _out = _psql("select 1 from pg_database where datname = %r" % name)
+    exists, _out = _psql(f"select 1 from pg_database where datname = {name!r}")
     return name if exists == 0 else None
 
 
-def _provisioning(repo: str, args):  # noqa: ANN001
+def _provisioning(repo: str, args):
     """Per-agent databases, when parallel agents would otherwise share one.
 
     Only for `--agents > 1`: a single agent sharing the default database is the
@@ -382,7 +386,7 @@ def _provisioning(repo: str, args):  # noqa: ANN001
     return postgres_per_ant(template)
 
 
-def _settle_check(repo: str, args) -> tuple[list[str], str]:  # noqa: ANN001
+def _settle_check(repo: str, args) -> tuple[list[str], str]:
     """The check to measure with, proven to run — or the reason to refuse.
 
     Proven either way, detected or supplied. The check *is* the reward, and a
@@ -441,7 +445,7 @@ def _catch_terminate():
         return None
 
 
-def _restore_terminate(previous) -> None:  # noqa: ANN001
+def _restore_terminate(previous) -> None:
     if previous is not None:
         try:
             signal.signal(signal.SIGTERM, previous)
@@ -449,7 +453,7 @@ def _restore_terminate(previous) -> None:  # noqa: ANN001
             pass
 
 
-def _patch_dir(args, repo: str) -> str:  # noqa: ANN001
+def _patch_dir(args, repo: str) -> str:
     """A directory of its own per run, so one run never overwrites another's.
 
     Each run's candidates are separate answers, sometimes to a different task
@@ -484,9 +488,13 @@ def _prune_patch_archives(root: str, keep: int) -> list[str]:
     return [p for p in doomed if not os.path.exists(p)]
 
 
-def main(argv: list[str] | None = None, *, runner=None) -> int:  # noqa: ANN001
+def main(argv: list[str] | None = None, *, runner=None) -> int:
     args = build_parser().parse_args(argv)
     repo = os.path.abspath(os.path.expanduser(args.repo))
+
+    if not math.isfinite(args.budget) or args.budget < 0:
+        print("tactics: --budget must be finite and non-negative", file=sys.stderr)
+        return 2
 
     problem = _check_repo(repo)
     if problem:
@@ -512,6 +520,27 @@ def main(argv: list[str] | None = None, *, runner=None) -> int:  # noqa: ANN001
         print(problem, file=sys.stderr)
         return 2
     args.check = " ".join(check)
+    acceptance = ()
+    if args.acceptance_check:
+        from .playbooks.checks import Check, attempt
+        try:
+            acceptance = tuple(shlex.split(args.acceptance_check))
+        except ValueError as exc:
+            print(f"tactics: invalid acceptance command: {exc}", file=sys.stderr)
+            return 2
+        if not acceptance:
+            print("tactics: acceptance command is empty", file=sys.stderr)
+            return 2
+        baseline = attempt(repo, Check(list(acceptance), "acceptance", "given"))
+        if not baseline.usable or baseline.code == 0:
+            print("tactics: acceptance check must run and fail on the baseline; "
+                  "it must distinguish the requested behavior", file=sys.stderr)
+            return 2
+    from .playbooks.verification import VerificationPolicy
+    verification = VerificationPolicy(
+        baseline_green=getattr(args, "_baseline", None), acceptance_check=acceptance,
+        allowed_paths=tuple(args.allow_path), base_ref=_git(repo, "rev-parse", "HEAD")[1].strip(),
+    )
     if args.agents > 1 and args.dry_run:
         print("tactics: note — a dry run writes nothing, so parallel agents only "
               "produce parallel proposals", file=sys.stderr)
@@ -527,7 +556,7 @@ def main(argv: list[str] | None = None, *, runner=None) -> int:  # noqa: ANN001
     workspace = AgentWorkspace(repo, check=check, isolate=True, runner=runner,
                                model=args.model, patch_dir=patch_dir,
                                gauge=(lambda tree, j=job: j.ok(tree)) if job else None,
-                               provision=_provisioning(repo, args))
+                               provision=_provisioning(repo, args), verification=verification)
     reaped = workspace.reap_abandoned_worktrees()
     if not args.no_persist:
         _prepare_tactics_dir(repo)
@@ -591,9 +620,11 @@ def main(argv: list[str] | None = None, *, runner=None) -> int:  # noqa: ANN001
 
 
 def _report(args, workspace, result, lessons, client, why, gate,
-            *, baseline_green=None) -> int:  # noqa: ANN001
+            *, baseline_green=None) -> int:
     runs = [e for e in result.journal.events if e.kind == "agent.run"]
     spent = sum(e.data.get("cost_usd", 0.0) for e in runs)
+    spent += sum(e.data.get("cost_usd", 0.0)
+                 for e in result.journal.events if e.kind == "scribe.cost")
     held = sum(e.kind in ("gate.hold", "brief.deny") for e in result.journal.events)
 
     print(f"{len(runs)} run(s), ${spent:.2f} spent, {held} tool call(s) held by the gate")
@@ -640,7 +671,7 @@ def _report(args, workspace, result, lessons, client, why, gate,
         for e in verdicts:
             print(f"  {e.data.get('tactic', '?'):<18} {e.data.get('reason', '')}")
 
-    print(f"\n{len(patches)} candidate patch(es); your repository is untouched")
+    print(f"\n{len(patches)} candidate patch(es); none applied to your repository")
     for patch in patches:
         print(f"  from {patch.tactic or patch.task:<18} "
               f"{len(patch.text.splitlines())} diff lines  {patch.files}")
@@ -681,6 +712,8 @@ def _report(args, workspace, result, lessons, client, why, gate,
 
     if client is None and not args.no_learn:
         print(f"\nno lessons distilled: {why}")
+    elif not args.no_learn and result.journal.of_kind("scribe.skipped"):
+        print(f"\nno lessons distilled: {result.journal.of_kind('scribe.skipped')[-1].data['reason']}")
     elif lessons:
         print(f"\n{len(lessons)} lesson(s) written to .tactics/ for next time:")
         for lesson in lessons:
@@ -703,6 +736,18 @@ def _report(args, workspace, result, lessons, client, why, gate,
         print(f"\napply: {outcome.notes}")
         return 0 if outcome.success else 1
 
+    # Archived candidates may be honest failures. Re-measure the actual patches
+    # against HEAD so scripts cannot mistake "produced a diff" for success.
+    verified = 0
+    print("\ncandidate checks against HEAD:")
+    for patch in patches:
+        trial = workspace.trial(patch)
+        verified += int(trial.ok)
+        print(f"  {patch.tactic or patch.task}: {'PASS' if trial.ok else 'FAIL'}"
+              f"{': ' + trial.detail if trial.detail else ''}")
+    if not verified:
+        print("\nno candidate passed verification; patches remain available for review.")
+        return 1
     print("\nre-run with --apply to land the best verified patch.")
     return 0
 

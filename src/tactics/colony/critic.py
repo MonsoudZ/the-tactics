@@ -16,8 +16,8 @@ simulations/tests). Real playbooks supply a critic that re-checks the work.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Callable
 
 from ..core.context import Context
 from ..core.outcome import Outcome
@@ -53,7 +53,7 @@ class AcceptCritic(Critic):
 class FunctionCritic(Critic):
     """Wrap ``fn(outcome, ctx) -> bool | Verdict`` as a critic."""
 
-    def __init__(self, fn: Callable[[Outcome, Context], "bool | Verdict"]) -> None:
+    def __init__(self, fn: Callable[[Outcome, Context], bool | Verdict]) -> None:
         self._fn = fn
 
     def verify(self, outcome: Outcome, ctx: Context) -> Verdict:

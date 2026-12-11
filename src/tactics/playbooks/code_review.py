@@ -62,10 +62,10 @@ class CodeReview(LLMTactic):
     SYSTEM = _REVIEW_SYSTEM
     SCHEMA = _REVIEW_SCHEMA
 
-    def is_applicable(self, ctx) -> bool:  # noqa: ANN001
+    def is_applicable(self, ctx) -> bool:
         return ctx.task is not None and "file" in (ctx.task.payload or {})
 
-    def build_prompt(self, ctx) -> str:  # noqa: ANN001
+    def build_prompt(self, ctx) -> str:
         path = ctx.task.payload["file"]
         code = ctx.target.read(path)
         numbered = "\n".join(f"{i + 1}: {ln}" for i, ln in enumerate(code.splitlines()))
@@ -74,7 +74,7 @@ class CodeReview(LLMTactic):
             'Return JSON {"findings": [{"severity","kind","line","message"}], "summary": "..."}.'
         )
 
-    def interpret(self, data: dict, resp, ctx) -> Outcome:  # noqa: ANN001
+    def interpret(self, data: dict, resp, ctx) -> Outcome:
         findings = data.get("findings") or []
         penalty = sum(_SEVERITY_COST.get(f.get("severity", "low"), 0.05) for f in findings)
         reward = round(max(0.0, 1.0 - penalty), 3)  # clean file scores 1.0
@@ -114,7 +114,7 @@ def build_review_colony(
     if files is None:
         files = [f for f in target.tracked_files() if f.endswith(_SRC_EXT)]
 
-    def plan(goal, board, t):  # noqa: ANN001
+    def plan(goal, board, t):
         if board.tasks:
             return []
         return [board.post_task(f"review:{f}", payload={"file": f}, signal="review") for f in files]

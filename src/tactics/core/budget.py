@@ -10,14 +10,18 @@ three things, any subset:
     giving up on it (so a stuck task can't soak the swarm).
 
 Pass a ``clock`` for deterministic tests. Nothing here is domain-specific — a
-tactic just reports what it consumed via ``Outcome.cost``.
+tactic reports what it consumed via ``Outcome.cost``. The loop passes its
+remaining allowance through ``Context.cost_limit``; execution adapters must
+enforce that at their provider. Generic tactics cannot be interrupted by cost
+accounting, and time limits are checked between steps/rounds.
 """
 
 from __future__ import annotations
 
+import math
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Callable
 
 
 @dataclass
@@ -28,6 +32,19 @@ class Budget:
     clock: Callable[[], float] = field(default=time.monotonic, repr=False)
     _spent: float = field(default=0.0, init=False, repr=False)
     _start: float | None = field(default=None, init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        if self.max_cost is not None and (not math.isfinite(self.max_cost) or self.max_cost < 0):
+            raise ValueError("max_cost must be finite and non-negative")
+
+    @property
+    def remaining_cost(self) -> float | None:
+        """Allowance available for the next dispatch, in Outcome.cost units.
+
+        Execution adapters must enforce this allowance at their provider. Cost
+        accounting alone cannot interrupt an arbitrary tactic already running.
+        """
+        return None if self.max_cost is None else max(0.0, self.max_cost - self._spent)
 
     def start(self) -> None:
         # Idempotent: a Budget is a fixed allowance for its lifetime, so the clock

@@ -32,12 +32,12 @@ from .tactic import LLMTactic
 
 __all__ = [
     "ClaudeClient",
-    "SdkClient",
     "LLMClient",
-    "LLMResponse",
     "LLMCritic",
+    "LLMResponse",
     "LLMTactic",
     "Scribe",
     "ScriptedClient",
+    "SdkClient",
     "extract_json",
 ]

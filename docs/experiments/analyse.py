@@ -1,4 +1,7 @@
-import json, math, pathlib, sys
+import json
+import math
+import pathlib
+import sys
 from collections import Counter
 
 rows = [json.loads(l) for l in pathlib.Path(sys.argv[1]).read_text().splitlines() if l.strip()]

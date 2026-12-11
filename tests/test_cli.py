@@ -7,12 +7,12 @@ which silently measure the wrong thing get warned about.
 
 from __future__ import annotations
 
+import os
 import pathlib
 import subprocess
 import sys
 import tempfile
 
-import os
 import pytest
 
 from tactics.cli import build_parser, main
@@ -68,7 +68,7 @@ def test_your_repository_is_not_written_to_without_apply(tmp_path, capsys):
     assert main(_argv(repo, "--yes"), runner=_runner()) == 0
     assert not pathlib.Path(repo, "work.txt").exists()
     out = capsys.readouterr().out
-    assert "your repository is untouched" in out
+    assert "none applied to your repository" in out
     assert "--apply" in out                       # and it says how to change that
 
 
@@ -146,7 +146,7 @@ def test_worktrees_are_reaped_even_though_the_repo_is_untouched(tmp_path):
     repo = _repo(tmp_path)
     main(_argv(repo, "--yes"), runner=_runner())
     listed = subprocess.run(["git", "-C", repo, "worktree", "list"],
-                            capture_output=True, text=True).stdout
+                            capture_output=True, text=True, check=False).stdout
     assert listed.strip().count("\n") == 0        # only the main tree remains
 
 
@@ -277,14 +277,14 @@ def test_no_persist_leaves_nothing_behind(tmp_path):
     assert not pathlib.Path(repo, ".tactics").exists()
 
 
-def test_the_budget_is_a_real_ceiling(tmp_path, capsys):
+def test_no_more_rounds_start_when_a_runner_overshoots_the_budget(tmp_path, capsys):
     repo = _repo(tmp_path)
     calls = []
 
     def expensive(brief, spec, bridge, ws):
         run = _runner()(brief, spec, bridge, ws)
         run.cost_usd = 99.0
-        calls.append(brief)
+        calls.append(spec.max_budget_usd)
         return run
 
     # The check can never pass, so nothing but the budget can stop the rounds:
@@ -295,7 +295,7 @@ def test_the_budget_is_a_real_ceiling(tmp_path, capsys):
           "--budget", "1.00"], runner=expensive)
     # One round of two ants blows the $1 ceiling, so no further round starts.
     # Asserted on the agent calls themselves, not on what the report prints.
-    assert len(calls) == 2
+    assert calls == [0.5, 0.5]
     assert "$198.00 spent" in capsys.readouterr().out
 
 
@@ -384,7 +384,7 @@ def test_this_runs_own_archive_is_never_the_one_pruned(tmp_path):
 
     kept = sorted(pathlib.Path(repo, ".tactics", "patches").iterdir())
     assert len(kept) == 2                                   # one old, one new
-    assert "work.txt" in sorted(kept[-1].glob("*.patch"))[0].read_text()
+    assert "work.txt" in min(kept[-1].glob("*.patch")).read_text()
 
 
 def test_nothing_is_pruned_from_a_directory_you_named(tmp_path, capsys):
@@ -437,7 +437,7 @@ def test_the_patch_archive_ignores_itself(tmp_path):
 
     subprocess.run(["git", "-C", repo, "add", ".tactics"], check=True, capture_output=True)
     tracked = subprocess.run(["git", "-C", repo, "ls-files", "--", ".tactics"],
-                             capture_output=True, text=True).stdout.split()
+                             capture_output=True, text=True, check=False).stdout.split()
     assert any(f.endswith("agent_sdk_memory.json") for f in tracked)
     assert not any(f.endswith(".patch") for f in tracked)
     assert not pathlib.Path(repo, ".gitignore").exists()   # theirs, untouched
@@ -751,9 +751,9 @@ def test_an_archived_patch_applies_with_plain_git(tmp_path):
     repo = _repo(tmp_path)
     where = tmp_path / "elsewhere"
     main(_argv(repo, "--yes", "--patch-dir", str(where)), runner=_runner())
-    saved = sorted(where.glob("*.patch"))[0]
+    saved = min(where.glob("*.patch"))
     done = subprocess.run(["git", "-C", repo, "apply", "--3way", str(saved)],
-                          capture_output=True, text=True)
+                          capture_output=True, text=True, check=False)
     assert done.returncode == 0, done.stderr
     assert pathlib.Path(repo, "work.txt").read_text() == "done\n"
 
@@ -825,9 +825,12 @@ def test_the_scribe_uses_the_sdk_before_it_asks_for_an_api_key(monkeypatch):
     # Requiring one for the scribe put the two halves of memory on different
     # credentials, so the verbal half was unavailable in exactly the
     # environments where the execution half worked.
+    import types
+
     from tactics.cli import _scribe_client
     from tactics.llm.client import SdkClient
 
+    monkeypatch.setitem(sys.modules, "claude_agent_sdk", types.ModuleType("claude_agent_sdk"))
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
     client, why = _scribe_client()
@@ -975,3 +978,9 @@ def test_one_agent_is_not_given_a_database_of_its_own(tmp_path):
 
     args = cli.build_parser().parse_args([str(tmp_path), "t", "--agents", "1"])
     assert cli._provisioning(str(tmp_path), args) is None
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "-inf", "-1"])
+def test_cli_rejects_invalid_spending_limits(tmp_path, capsys, value):
+    assert main([str(tmp_path), "task", f"--budget={value}"]) == 2
+    assert "finite and non-negative" in capsys.readouterr().err

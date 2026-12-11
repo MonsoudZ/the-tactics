@@ -962,3 +962,37 @@ A playbook earns its own module when it brings a *domain* — new state to obser
 new actions to gate, a new way to measure reward. A list of shell commands over
 an existing Target is configuration, not a playbook: `focumate.py` is 74 lines of
 exactly that on top of `repo_health.py`, and that is the right size for it.
+
+
+## Readiness fixes (2026-12-11)
+
+- Shell commands always require gate approval: tests and interpreters execute
+  arbitrary code, so command denylists cannot establish reversibility. Only
+  edits resolving inside the checkout, outside `.git`, auto-approve. Worktrees
+  are not an OS sandbox; `--yes` explicitly grants arbitrary tool execution.
+- `Context.cost_limit` carries the remaining allowance (split across each batch).
+  Briefs pass it as SDK `max_budget_usd` without mutating shared specifications.
+  Provider thresholds may overshoot on in-flight requests; generic custom
+  tactics must cooperate. The SDK scribe receives and charges the remainder.
+- SDK agents receive per-session environment overrides. Missing required SDK
+  environment, budget or hook fields refuse execution rather than being dropped.
+- Tests stub optional SDK presence and command discovery, so `.[dev]` is enough
+  to run the offline suite without Bundler or the agent SDK installed.
+
+## Independent evaluation and verification (2026-12-11)
+
+- `benchmark.py` / `benchmark_cases.py` provide three versioned fixture tasks,
+  fresh repositories per brief/trial, evaluator-owned acceptance and regression
+  checks, seeded scheduling, explicit reference/live modes, cost accounting,
+  candidate patch artifacts and JSONL/per-brief summary output. No reference
+  scores should be described as live agent measurements.
+- `playbooks/verification.py` implements conservative integrity/scope checks.
+  The CLI pins baseline HEAD and wires the policy through worker and trial
+  workspaces. Existing Python test ASTs must survive; new tests/imports may be
+  added without shadowing. Common test/build configuration edits are rejected.
+- Already-green tasks require independent acceptance, a task gauge, or tests
+  that fail without the implementation. This gates reward and patch landing.
+  `--acceptance-check` must fail at baseline; `--allow-path` supplies explicit
+  file scope. Library policy use is opt-in for compatibility with custom checks.
+- Tests-only proof excludes task gauges and first confirms a green clean base.
+  These are conservative evidence checks, not an adversarial-code sandbox.

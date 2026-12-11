@@ -27,15 +27,15 @@ class Outcome:
     notes: str = ""
 
     @classmethod
-    def win(cls, reward: float = 1.0, *, cost: float = 0.0, **metrics: Any) -> "Outcome":
+    def win(cls, reward: float = 1.0, *, cost: float = 0.0, **metrics: Any) -> Outcome:
         return cls(success=True, reward=reward, cost=cost, metrics=metrics)
 
     @classmethod
-    def loss(cls, reward: float = 0.0, *, cost: float = 0.0, **metrics: Any) -> "Outcome":
+    def loss(cls, reward: float = 0.0, *, cost: float = 0.0, **metrics: Any) -> Outcome:
         return cls(success=False, reward=reward, cost=cost, metrics=metrics)
 
     @classmethod
-    def failed(cls, error: BaseException, *, cost: float = 0.0) -> "Outcome":
+    def failed(cls, error: BaseException, *, cost: float = 0.0) -> Outcome:
         """A tactic that raised. Counts as a loss the colony can learn to avoid."""
         return cls(success=False, reward=0.0, cost=cost, notes=f"error: {error!r}")
 

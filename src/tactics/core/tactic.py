@@ -52,7 +52,7 @@ class FunctionTactic(Tactic):
     Handy for quick tactics and tests without declaring a class.
     """
 
-    def __init__(self, name, fn, applies=None):  # noqa: ANN001 - thin adapter
+    def __init__(self, name, fn, applies=None):
         super().__init__(name=name)
         self._fn = fn
         self._applies = applies

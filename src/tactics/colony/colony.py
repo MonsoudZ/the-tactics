@@ -83,9 +83,9 @@ class _AntResult:
 class Colony:
     def __init__(
         self,
-        target,  # noqa: ANN001 - any Target
+        target,
         tactics: list[Tactic],
-        planner,  # noqa: ANN001 - any Planner
+        planner,
         *,
         policy: Policy | None = None,
         memory: MemoryStore | None = None,
@@ -117,7 +117,7 @@ class Colony:
 
     # --- one ant's turn on one task -----------------------------------------
 
-    def _work(self, task: Task, goal: Goal) -> _AntResult:
+    def _work(self, task: Task, goal: Goal, cost_limit: float | None = None) -> _AntResult:
         ctx = None
         worker = None
         try:
@@ -129,6 +129,7 @@ class Colony:
             ctx = Context(
                 target=worker, goal=goal, data=data, features=features,
                 task=task, gate=self.gate, journal=self.journal,
+                cost_limit=cost_limit,
             )
             applicable = [t for t in self.tactics if t.is_applicable(ctx)]
             if not applicable:
@@ -136,13 +137,13 @@ class Colony:
             tactic = self.policy.choose(applicable, ctx, self.memory)
             outcome = tactic.execute(ctx)
             return _AntResult(task, tactic, ctx, outcome)
-        except Exception as exc:  # failure isolation across the parallel batch
+        except Exception as exc:  # noqa: BLE001 - failure isolation across the parallel batch
             self.journal.record("error", task=task.id, error=repr(exc))
             if ctx is None and worker is not None:
                 self._release(worker)  # nothing downstream will hold this view
             return _AntResult(task, None, ctx, Outcome.failed(exc), errored=True)
 
-    def _release(self, worker) -> None:  # noqa: ANN001
+    def _release(self, worker) -> None:
         """Give a per-ant view back. A leak here is a disk leak, never a crash."""
         try:
             self.target.release(worker)
@@ -150,17 +151,21 @@ class Colony:
             self.journal.record("error", stage="release", error=repr(exc))
 
     def _run_batch(self, batch: list[Task], goal: Goal) -> list[_AntResult]:
+        remaining = self.budget.remaining_cost if self.budget else None
+        # Allocate before dispatch: parallel workers must not each receive the
+        # entire remaining allowance. Unused shares return on the next round.
+        allowance = remaining / len(batch) if remaining is not None and batch else None
         if self.max_workers == 1 or len(batch) == 1:
-            return [self._work(t, goal) for t in batch]
+            return [self._work(t, goal, allowance) for t in batch]
         with ThreadPoolExecutor(max_workers=self.max_workers) as pool:
-            return list(pool.map(lambda t: self._work(t, goal), batch))
+            return list(pool.map(lambda t: self._work(t, goal, allowance), batch))
 
     # --- retry / give-up -----------------------------------------------------
 
     def _verify(self, outcome: Outcome, ctx: Context) -> Verdict:
         try:
             return self.critic.verify(outcome, ctx)
-        except Exception as exc:  # fail-closed: a broken critic rejects, never rubber-stamps
+        except Exception as exc:  # noqa: BLE001 - fail-closed: a broken critic rejects, never rubber-stamps
             self.journal.record("error", stage="critic", error=repr(exc))
             return Verdict(accepted=False, reason=f"critic error: {exc!r}")
 
@@ -185,7 +190,7 @@ class Colony:
 
             try:
                 self.planner.plan(goal, self.board, self.target)
-            except Exception as exc:  # a broken planner degrades, doesn't crash the swarm
+            except Exception as exc:  # noqa: BLE001 - a broken planner degrades, doesn't crash the swarm
                 self.journal.record("error", stage="planner", error=repr(exc))
 
             if self._goal_met(goal):

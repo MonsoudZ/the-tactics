@@ -155,7 +155,7 @@ def rails_routes(root: str, *, timeout: int = 300) -> list[Endpoint]:
     """
     try:
         done = subprocess.run(["bundle", "exec", "ruby", "-e", _RAILS_ROUTES],
-                              cwd=root, capture_output=True, text=True, timeout=timeout)
+                              cwd=root, capture_output=True, text=True, timeout=timeout, check=False)
     except (OSError, subprocess.SubprocessError):
         return []
     out = []
@@ -221,7 +221,7 @@ def _matches(feature: str, path: str) -> bool:
     return bool(wanted) and all(token in have for token in wanted)
 
 
-def _best_match(features: dict, path: str):  # noqa: ANN001
+def _best_match(features: dict, path: str):
     """The most specific feature this file belongs to, if any.
 
     `list_invite.rb` matches both *lists* and *list invites*; the longer name is
@@ -684,7 +684,7 @@ def describe(report: Report, client: Any, *, limit: int = 12) -> Report:
         }
         try:
             reply = client.complete(_DESCRIBE + json.dumps(facts, indent=2))
-        except Exception:  # noqa: BLE001 - a missing narration is not a failed report
+        except Exception:  # noqa: BLE001, S112 - optional narration; the mechanical report remains
             continue
         feature.narration = reply.text.strip()
     return report

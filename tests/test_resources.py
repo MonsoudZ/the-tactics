@@ -7,7 +7,6 @@ in particular — the same corruption worktrees exist to prevent, one layer down
 
 from __future__ import annotations
 
-import os
 import pathlib
 import subprocess
 

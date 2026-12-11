@@ -24,7 +24,7 @@ import re
 import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
-from typing import Callable
+from collections.abc import Callable
 
 from ..colony import AcceptCritic, Colony, FunctionPlanner
 from ..core.approval import Proposal
@@ -60,7 +60,7 @@ class CodeRepo(Target):
         try:
             p = subprocess.run(
                 cmd, cwd=self.path, capture_output=True, text=True, timeout=600
-            )
+            , check=False)
             return p.returncode, (p.stdout or "") + (p.stderr or "")
         except FileNotFoundError:
             return 127, f"command not found: {cmd[0]}"
@@ -97,7 +97,7 @@ class CodeRepo(Target):
 class _Check(Tactic):
     check = ""
 
-    def is_applicable(self, ctx) -> bool:  # noqa: ANN001
+    def is_applicable(self, ctx) -> bool:
         return ctx.task is not None and ctx.task.payload.get("check") == self.check
 
 
@@ -126,7 +126,7 @@ class RunTests(_Check):
         super().__init__(name="run_tests")
         self.cmd = cmd or ["python3", "-m", "pytest", "-q"]
 
-    def execute(self, ctx) -> Outcome:  # noqa: ANN001
+    def execute(self, ctx) -> Outcome:
         fd, xml_path = tempfile.mkstemp(suffix=".xml", prefix="tactics-junit-")
         os.close(fd)
         try:
@@ -170,7 +170,7 @@ class RunLint(_Check):
         super().__init__(name="run_lint")
         self.cmd = cmd or ["ruff", "check", "."]
 
-    def execute(self, ctx) -> Outcome:  # noqa: ANN001
+    def execute(self, ctx) -> Outcome:
         code, out = ctx.target.run(self.cmd)
         if code == 127:  # tool not installed — a tooling gap, not a pass
             return Outcome(success=False, reward=0.5, metrics={"skipped": True},
@@ -186,7 +186,7 @@ class ScanSecrets(_Check):
     def __init__(self):
         super().__init__(name="scan_secrets")
 
-    def execute(self, ctx) -> Outcome:  # noqa: ANN001
+    def execute(self, ctx) -> Outcome:
         hits = []
         for rel in ctx.target.tracked_files():
             if rel.endswith(_SKIP_EXT):
@@ -216,7 +216,7 @@ class CommandCheck(_Check):
         self.check = check
         self.cmd = list(cmd)
 
-    def execute(self, ctx) -> Outcome:  # noqa: ANN001
+    def execute(self, ctx) -> Outcome:
         code, out = ctx.target.run(self.cmd)
         if code == 127:
             return Outcome(success=False, reward=0.5,
@@ -236,7 +236,7 @@ class ForbiddenFileCheck(_Check):
         self.check = check
         self.patterns = list(patterns)
 
-    def execute(self, ctx) -> Outcome:  # noqa: ANN001
+    def execute(self, ctx) -> Outcome:
         import fnmatch
 
         tracked = ctx.target.tracked_files()
@@ -265,10 +265,10 @@ class FixCommand(Tactic):
         self.applies_when = applies_when
         self.risk = risk
 
-    def is_applicable(self, ctx) -> bool:  # noqa: ANN001
+    def is_applicable(self, ctx) -> bool:
         return True if self.applies_when is None else bool(self.applies_when(ctx))
 
-    def execute(self, ctx) -> Outcome:  # noqa: ANN001
+    def execute(self, ctx) -> Outcome:
         result = ctx.gate.submit(
             Proposal(
                 action=f"run `{' '.join(self.cmd)}`",
@@ -300,10 +300,10 @@ class UntrackFile(Tactic):
         super().__init__(name=name or f"untrack:{path}")
         self.path = path
 
-    def is_applicable(self, ctx) -> bool:  # noqa: ANN001
+    def is_applicable(self, ctx) -> bool:
         return self.path in ctx.target.tracked_files()
 
-    def execute(self, ctx) -> Outcome:  # noqa: ANN001
+    def execute(self, ctx) -> Outcome:
         def commit():
             code, out = ctx.target.run(["git", "rm", "--cached", "--", self.path])
             ctx.target.append_gitignore(self.path)
@@ -347,7 +347,7 @@ def build_audit_colony(
     if max_rounds is None:
         max_rounds = len(tactics) + 2
 
-    def plan(goal, board, target):  # noqa: ANN001
+    def plan(goal, board, target):
         if board.tasks:
             return []
         return [board.post_task(f"check:{c}", payload={"check": c}) for c in checks]

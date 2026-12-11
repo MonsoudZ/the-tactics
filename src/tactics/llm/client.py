@@ -11,8 +11,11 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Callable, Protocol
+from typing import Any, Protocol
+
+from ..core.budget import Budget
 
 # Default to the most capable model; callers can override per ClaudeClient.
 DEFAULT_MODEL = "claude-opus-4-8"
@@ -95,7 +98,7 @@ class ClaudeClient:
     def _ensure_client(self) -> Any:
         if self._client is None:
             try:
-                import anthropic  # noqa: PLC0415 - lazy by design
+                import anthropic
             except ImportError as exc:  # pragma: no cover - environment-dependent
                 raise RuntimeError(
                     "ClaudeClient needs the 'anthropic' package. "
@@ -198,9 +201,11 @@ class SdkClient:
     exposes no equivalent.
     """
 
-    def __init__(self, model: str | None = None, *, runner: Callable[..., Any] | None = None) -> None:
+    def __init__(self, model: str | None = None, *, runner: Callable[..., Any] | None = None,
+                 budget: Budget | None = None) -> None:
         self.model = model
         self._runner = runner          # test seam; the real one drives the SDK
+        self.budget = budget
 
     def complete(
         self,
@@ -215,7 +220,14 @@ class SdkClient:
                 f"{prompt}\n\nReply with a single JSON object matching this schema, "
                 f"and nothing else:\n{json.dumps(schema)}"
             )
-        run = (self._runner or _sdk_complete)(prompt, system, self.model)
+        limit = self.budget.remaining_cost if self.budget else None
+        if self.budget and self.budget.exhausted():
+            raise RuntimeError("SdkClient: budget exhausted")
+        kwargs = {"max_budget_usd": limit} if limit is not None else {}
+        run = (self._runner or _sdk_complete)(prompt, system, self.model, **kwargs)
+        # Charge even failed or unparseable answers; they still consumed tokens.
+        if self.budget:
+            self.budget.spend(float(run.get("cost_usd", 0.0)))
         if run.get("error"):
             raise RuntimeError(f"SdkClient: {run['error']}")
         return LLMResponse(
@@ -226,17 +238,18 @@ class SdkClient:
         )
 
 
-def _sdk_complete(prompt: str, system: str | None, model: str | None) -> dict:
+def _sdk_complete(prompt: str, system: str | None, model: str | None,
+                  *, max_budget_usd: float | None = None) -> dict:
     """One tool-free turn through the Agent SDK. Lazy-imported, never raises."""
-    import asyncio  # noqa: PLC0415 - lazy by design
-    from dataclasses import fields as dataclass_fields  # noqa: PLC0415
+    import asyncio
+    from dataclasses import fields as dataclass_fields
 
     try:
-        from claude_agent_sdk import ClaudeAgentOptions, HookMatcher, query  # noqa: PLC0415
+        from claude_agent_sdk import ClaudeAgentOptions, HookMatcher, query
     except ImportError as exc:  # pragma: no cover - environment-dependent
         return {"error": f"claude-agent-sdk not installed: {exc}"}
 
-    async def deny(hook_input, tool_use_id, context):  # noqa: ANN001 - SDK contract
+    async def deny(hook_input, tool_use_id, context):
         return {"hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "permissionDecision": "deny",
@@ -247,9 +260,15 @@ def _sdk_complete(prompt: str, system: str | None, model: str | None) -> dict:
         "system_prompt": system,
         "model": model,
         "max_turns": 1,
+        "max_budget_usd": max_budget_usd,
         "hooks": {"PreToolUse": [HookMatcher(hooks=[deny])]},
     }
     known = {f.name for f in dataclass_fields(ClaudeAgentOptions)}
+    required = {"hooks"}
+    if max_budget_usd is not None:
+        required.add("max_budget_usd")
+    if missing := required - known:
+        return {"error": f"SDK lacks required options: {', '.join(sorted(missing))}; upgrade it"}
     options = ClaudeAgentOptions(**{k: v for k, v in wanted.items() if v is not None and k in known})
 
     out: dict[str, Any] = {"text": "", "input_tokens": 0, "output_tokens": 0}

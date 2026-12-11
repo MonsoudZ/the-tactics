@@ -12,7 +12,7 @@ use :class:`FunctionPlanner` (wrap a function) or :class:`SingleTaskPlanner`.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Callable
+from collections.abc import Callable
 
 from ..core.goal import Goal
 from .blackboard import Blackboard, Task
@@ -20,7 +20,7 @@ from .blackboard import Blackboard, Task
 
 class Planner(ABC):
     @abstractmethod
-    def plan(self, goal: Goal, board: Blackboard, target) -> list[Task]:  # noqa: ANN001
+    def plan(self, goal: Goal, board: Blackboard, target) -> list[Task]:
         """Post any new tasks onto ``board`` and return the ones just added."""
 
 
@@ -30,7 +30,7 @@ class FunctionPlanner(Planner):
     def __init__(self, fn: Callable[..., list[Task] | None]) -> None:
         self._fn = fn
 
-    def plan(self, goal: Goal, board: Blackboard, target) -> list[Task]:  # noqa: ANN001
+    def plan(self, goal: Goal, board: Blackboard, target) -> list[Task]:
         return self._fn(goal, board, target) or []
 
 
@@ -42,7 +42,7 @@ class SingleTaskPlanner(Planner):
         self.signal = signal
         self._seeded = False
 
-    def plan(self, goal: Goal, board: Blackboard, target) -> list[Task]:  # noqa: ANN001
+    def plan(self, goal: Goal, board: Blackboard, target) -> list[Task]:
         if self._seeded:
             return []
         self._seeded = True

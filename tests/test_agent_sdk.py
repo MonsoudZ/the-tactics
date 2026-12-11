@@ -89,12 +89,12 @@ def test_read_only_tools_are_low_risk_and_reversible():
 
 
 def test_edits_are_reversible_because_the_workspace_is_git():
-    assert classify_tool_call("Write", {"file_path": "a.py"}) == (True, "low")
-    assert classify_tool_call("Edit", {"file_path": "a.py"}) == (True, "low")
+    assert classify_tool_call("Write", {"file_path": "a.py"}, workspace="/repo") == (True, "low")
+    assert classify_tool_call("Edit", {"file_path": "a.py"}, workspace="/repo") == (True, "low")
 
 
-def test_ordinary_bash_is_reversible_medium_risk():
-    assert classify_tool_call("Bash", {"command": "python -m pytest -q"}) == (True, "medium")
+def test_even_test_commands_need_approval_because_they_execute_code():
+    assert classify_tool_call("Bash", {"command": "python -m pytest -q"}) == (False, "high")
 
 
 def test_bash_that_leaves_the_workspace_is_irreversible_and_high_risk():
@@ -286,7 +286,8 @@ def test_colony_under_dry_run_writes_nothing():
 
 import sys
 import types as _types
-from dataclasses import dataclass, field as _field
+from dataclasses import dataclass
+from dataclasses import field as _field
 
 
 class _FakeToolUse:
@@ -328,6 +329,8 @@ def _install_fake_sdk(monkeypatch, messages=(), captured=None):
         agents: object = None
         hooks: object = None
         can_use_tool: object = None
+        env: dict = _field(default_factory=dict)
+        max_budget_usd: float | None = None
 
     @dataclass
     class AgentDefinition:
@@ -677,7 +680,7 @@ def test_a_worktree_left_by_a_killed_run_is_reaped_by_the_next_one(tmp_path):
         assert not pathlib.Path(orphan).exists()
         assert not pathlib.Path(orphan).parent.exists()     # the root goes too
         listed = subprocess.run(["git", "-C", repo, "worktree", "list"],
-                                capture_output=True, text=True).stdout
+                                capture_output=True, text=True, check=False).stdout
         assert listed.strip().count("\n") == 0
     finally:
         later.cleanup()
@@ -710,7 +713,7 @@ def test_reaping_leaves_worktrees_you_added_yourself_alone(tmp_path):
     finally:
         ws.cleanup()
         subprocess.run(["git", "-C", repo, "worktree", "remove", "--force", str(mine)],
-                       capture_output=True)
+                       capture_output=True, check=False)
 
 
 def test_a_run_that_finishes_cleanly_leaves_nothing_to_reap(tmp_path):
@@ -774,7 +777,7 @@ def test_the_saved_file_is_a_patch_you_can_actually_apply(tmp_path):
 
     # Nothing of the run survives but the file. Land it with plain git.
     done = subprocess.run(["git", "-C", repo, "apply", "--3way", saved],
-                          capture_output=True, text=True)
+                          capture_output=True, text=True, check=False)
     assert done.returncode == 0, done.stderr
     assert pathlib.Path(repo, "recovered.txt").read_text() == "from the ant\n"
 
@@ -1183,7 +1186,7 @@ def test_the_spread_wrapper_is_wired_in_for_parallel_rounds(tmp_path):
 # Real git repos again: the whole claim is that a candidate is re-measured
 # against the *current* HEAD, which a fake can only assert about itself.
 
-from tactics.playbooks.agent_sdk import ApplyBestPatch, Patch, land_best_patch
+from tactics.playbooks.agent_sdk import ApplyBestPatch, land_best_patch
 
 
 def _patch_from(ws, writes: dict, *, task="t1", tactic="Brief"):
@@ -1814,3 +1817,122 @@ def test_cleanup_twice_over_is_still_nothing(tmp_path):
     ws.cleanup()
     ws.cleanup()
     assert _roots_on_disk() == before
+
+
+# --- readiness: permissions, real SDK options, and spending -------------------
+
+
+def test_default_gate_escalates_arbitrary_shell_code():
+    commands = ["git -C /repo push origin HEAD", "rm /tmp/valuable",
+                "python -c 'import shutil; shutil.rmtree(\"/tmp/valuable\")'",
+                "bash ./deploy.sh", "git status && ./deploy.sh", "python -m pytest"]
+    asked = []
+    gate = PolicyGate(allow_risk=("low", "medium"),
+                      escalate=lambda p, c: asked.append(p.detail["command"]) or False)
+    bridge = GateBridge(_ctx(_workspace(ScriptedAgent()), gate=gate))
+    for command in commands:
+        assert not bridge.decide("Bash", {"command": command})[0]
+    assert asked == commands
+
+
+def test_edit_permissions_resolve_paths_and_symlinks(tmp_path):
+    root = tmp_path / "worktree"
+    root.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (root / "escape").symlink_to(outside, target_is_directory=True)
+    (root / ".git").write_text("gitdir: /shared/git")
+    (root / "metadata").symlink_to(root / ".git")
+    gate = PolicyGate(allow_risk=("low", "medium"))
+    bridge = GateBridge(_ctx(AgentWorkspace(str(root)), gate=gate))
+    for name in (str(outside / "file"), "../outside/file", "escape/file", "escape/../file",
+                 ".git", "metadata", "", "bad\x00name"):
+        assert not bridge.decide("Write", {"file_path": name})[0], name
+    assert bridge.decide("Write", {"file_path": "src/new.py"})[0]
+    assert bridge.decide("Edit", {"file_path": str(root / "local.py")})[0]
+    assert bridge.decide("NotebookEdit", {"notebook_path": "local.ipynb"})[0]
+    assert not bridge.decide("NotebookEdit", {"notebook_path": "../outside/a.ipynb"})[0]
+    assert classify_tool_call("Write", {"file_path": "file"}) == (False, "high")
+
+
+def test_sdk_receives_isolated_environment_and_cost_allowance(monkeypatch):
+    from tactics.playbooks.agent_sdk import _sdk_runner
+
+    captured = {}
+    _install_fake_sdk(monkeypatch, captured=captured)
+    ws = AgentWorkspace("/repo", shell=lambda cmd: (0, ""))
+    ws.env = {"DATABASE_URL": "postgres:///private_ant", "PORT": "4321"}
+    bridge = GateBridge(_ctx(ws))
+    run = _sdk_runner("task", BriefSpec(max_budget_usd=0.25), bridge, ws)
+    assert not run.error
+    assert captured["options"].env == ws.env
+    assert captured["options"].env is not ws.env
+    assert captured["options"].max_budget_usd == 0.25
+
+
+def test_required_sdk_controls_cannot_be_silently_dropped(monkeypatch):
+    from dataclasses import fields, make_dataclass
+
+    from tactics.playbooks.agent_sdk import _sdk_runner
+
+    for missing in ("env", "max_budget_usd", "hooks"):
+        captured = {}
+        module = _install_fake_sdk(monkeypatch, captured=captured)
+        module.ClaudeAgentOptions = make_dataclass("OldOptions", [
+            (f.name, object, _field(default=None))
+            for f in fields(module.ClaudeAgentOptions) if f.name != missing
+        ])
+        ws = AgentWorkspace("/repo")
+        ws.env = {"DATABASE_URL": "postgres:///private_ant"}
+        run = _sdk_runner("task", BriefSpec(max_budget_usd=1), GateBridge(_ctx(ws)), ws)
+        assert missing in run.error
+        assert captured == {}  # no unprotected model call
+
+
+def test_brief_passes_its_allowance_without_mutating_the_shared_spec():
+    agent = ScriptedAgent()
+    ctx = _ctx(_workspace(agent))
+    ctx.cost_limit = 0.25
+    tactic = SingleAgentNarrow()
+    tactic.execute(ctx)
+    assert agent.specs[0].max_budget_usd == 0.25
+    assert tactic.spec.max_budget_usd is None
+
+
+def test_brief_respects_a_smaller_explicit_limit_and_refuses_zero_allowance():
+    agent = ScriptedAgent()
+    ctx = _ctx(_workspace(agent))
+    ctx.cost_limit = 1
+    tactic = SingleAgentNarrow()
+    tactic.spec = BriefSpec(max_budget_usd=0.1)
+    tactic.execute(ctx)
+    assert agent.specs[0].max_budget_usd == 0.1
+    ctx.cost_limit = 0
+    assert not tactic.execute(ctx).success
+    assert len(agent.specs) == 1
+
+
+def test_relative_edits_resolve_from_the_package_not_the_checkout_root(tmp_path):
+    root = tmp_path / "checkout"
+    package = root / "packages" / "api"
+    package.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (package / "src").symlink_to(outside, target_is_directory=True)
+    ws = AgentWorkspace(str(package))
+    ws.checkout_root = str(root)
+    bridge = GateBridge(_ctx(ws, gate=PolicyGate(allow_risk=("low", "medium"))))
+    assert not bridge.decide("Edit", {"file_path": "src/config.py"})[0]
+    assert bridge.decide("Write", {"file_path": "../shared/util.py"})[0]
+
+
+@pytest.mark.parametrize("limit", [0, -1, float("nan"), float("inf")])
+def test_invalid_sdk_allowances_never_start_a_request(monkeypatch, limit):
+    from tactics.playbooks.agent_sdk import _sdk_runner
+
+    captured = {}
+    _install_fake_sdk(monkeypatch, captured=captured)
+    ws = AgentWorkspace("/repo")
+    run = _sdk_runner("task", BriefSpec(max_budget_usd=limit), GateBridge(_ctx(ws)), ws)
+    assert "budget must be finite and positive" in run.error
+    assert captured == {}

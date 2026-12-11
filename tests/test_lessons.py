@@ -100,7 +100,8 @@ def test_jsonl_lessons_is_append_only_one_line_per_lesson(tmp_path):
     store = JsonlLessons(path)
     store.add(Lesson(text="one"))
     store.add(Lesson(text="two"))
-    lines = [ln for ln in open(path, encoding="utf-8").read().splitlines() if ln.strip()]
+    with open(path, encoding="utf-8") as stream:
+        lines = [ln for ln in stream.read().splitlines() if ln.strip()]
     assert len(lines) == 2
     assert json.loads(lines[0])["text"] == "one"
 
@@ -181,7 +182,7 @@ def test_scribe_empty_lessons_is_valid():
 
 
 class _Judge(LLMTactic):
-    def build_prompt(self, ctx) -> str:  # noqa: ANN001
+    def build_prompt(self, ctx) -> str:
         return "Judge this outreach email about the places api."
 
 

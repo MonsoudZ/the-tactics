@@ -100,3 +100,53 @@ def test_the_client_refuses_every_tool_call():
     hook = seen["options"].hooks["PreToolUse"][0].hooks[0]
     decision = asyncio.run(hook({"tool_name": "Write"}, "id", None))
     assert decision["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_budgeted_completion_accounts_for_failed_requests_and_stops():
+    from tactics import Budget
+
+    calls = []
+
+    def run(prompt, system, model, *, max_budget_usd):
+        calls.append(max_budget_usd)
+        return {"error": "provider failed", "cost_usd": 0.3}
+
+    budget = Budget(max_cost=0.5)
+    budget.spend(0.2)
+    client = SdkClient(runner=run, budget=budget)
+    with pytest.raises(RuntimeError, match="provider failed"):
+        client.complete("p")
+    assert calls == [0.3]
+    assert budget.spent == 0.5
+    with pytest.raises(RuntimeError, match="budget exhausted"):
+        client.complete("p")
+    assert len(calls) == 1
+
+
+def test_scribe_cannot_spend_outside_the_colonys_budget():
+    from types import SimpleNamespace
+
+    from tactics import Budget, Goal, Journal
+    from tactics.core.lessons import InMemoryLessons
+    from tactics.playbooks.agent_sdk import run_and_learn
+
+    seen = []
+
+    def run(prompt, system, model, *, max_budget_usd):
+        seen.append(max_budget_usd)
+        return {"text": '{"lessons": []}', "cost_usd": 0.25}
+
+    budget = Budget(max_cost=1)
+    budget.spend(0.75)
+    result = SimpleNamespace(journal=Journal(), goal=Goal(name="g"))
+    colony = SimpleNamespace(run=lambda g: result, budget=budget, tactics=[], memory=None,
+                             target=SimpleNamespace(name="test"))
+    client = SdkClient(runner=run)
+    run_and_learn(colony, result.goal, client=client, lessons=InMemoryLessons())
+    assert seen == [0.25]
+    assert budget.spent == 1
+    assert client.budget is None  # the caller's reusable client was not mutated
+    assert result.journal.of_kind("scribe.cost")[0].data["cost_usd"] == 0.25
+    run_and_learn(colony, result.goal, client=client, lessons=InMemoryLessons())
+    assert seen == [0.25]
+    assert result.journal.of_kind("scribe.skipped")[-1].data["reason"] == "budget exhausted"

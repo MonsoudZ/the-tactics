@@ -102,7 +102,7 @@ def test_the_main_repository_is_never_touched_by_the_proof(tmp_path):
         ws.proves_itself(patch)
         assert not pathlib.Path(repo, "tests", "test_new.py").exists()
         listed = subprocess.run(["git", "-C", repo, "worktree", "list"],
-                                capture_output=True, text=True).stdout
+                                capture_output=True, text=True, check=False).stdout
         assert listed.strip().count("\n") == 0        # the scratch tree is reaped
     finally:
         ws.cleanup()

@@ -29,7 +29,7 @@ class Target(ABC):
         """Return a fresh snapshot of the domain's current state."""
         raise NotImplementedError
 
-    def session(self, task: Any = None) -> "Target":
+    def session(self, task: Any = None) -> Target:
         """Return the view of this domain one worker should act on.
 
         Default: the domain itself — one shared world, which is what most targets
@@ -44,7 +44,7 @@ class Target(ABC):
         """
         return self
 
-    def release(self, session: "Target") -> None:
+    def release(self, session: Target) -> None:
         """Tear down a view handed out by :meth:`session`. Default: nothing."""
 
     def features(self, data: dict[str, Any]) -> dict[str, Any]:

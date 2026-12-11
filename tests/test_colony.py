@@ -15,7 +15,6 @@ from tactics.colony import (
     Verdict,
 )
 
-
 # --- fixtures ----------------------------------------------------------------
 
 
@@ -178,13 +177,13 @@ class Shared(Target):
     def observe(self) -> dict:
         return {"view": "main"}
 
-    def session(self, task=None):  # noqa: ANN001
+    def session(self, task=None):
         with self._lock:
             view = _View(self, f"view-{len(self.handed_out)}")
             self.handed_out.append(view.label)
         return view
 
-    def release(self, session) -> None:  # noqa: ANN001
+    def release(self, session) -> None:
         with self._lock:
             self.released.append(session.label)
 
@@ -250,7 +249,7 @@ def test_the_critic_verifies_through_the_same_view_the_ant_used():
 
 def test_a_view_is_released_even_when_the_ant_errors():
     class Exploding(Shared):
-        def session(self, task=None):  # noqa: ANN001
+        def session(self, task=None):
             view = super().session(task)
             view.observe = lambda: 1 / 0  # blow up after the view is handed out
             return view

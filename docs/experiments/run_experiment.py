@@ -4,7 +4,13 @@ Arms are round-robined through one shuffled queue rather than run in blocks: the
 n=20 pilot swung 2/10 then 6/10 on the same arm, so anything that drifts over
 the run (load, model routing) would otherwise be confounded with the arm.
 """
-import dataclasses, json, pathlib, random, sys, threading, time
+import dataclasses
+import json
+import pathlib
+import random
+import sys
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 from tactics import AutoApprove, Context, Goal, Journal

@@ -9,7 +9,15 @@ from __future__ import annotations
 
 import pathlib
 
+import pytest
+
 from tactics.playbooks.checks import Attempt, Check, attempt, choose, propose
+
+
+@pytest.fixture(autouse=True)
+def _available_commands(monkeypatch):
+    # Proposal tests inspect argv, not the machine's installed language tools.
+    monkeypatch.setattr("tactics.playbooks.checks.shutil.which", lambda cmd: f"/tools/{cmd}")
 
 
 def _tree(tmp_path, files: dict[str, str]) -> str:
@@ -250,3 +258,9 @@ def test_a_passing_run_is_not_second_guessed():
     # `unavailable` only ever refuses a check; it never selects one, and it must
     # not overturn a suite that went green.
     assert _attempt(0, "80 examples, 0 failures").usable
+
+
+def test_proposals_omit_unavailable_commands(tmp_path, monkeypatch):
+    monkeypatch.setattr("tactics.playbooks.checks.shutil.which", lambda cmd: None)
+    root = _tree(tmp_path, {"Gemfile": "gem 'rspec'", "spec/x_spec.rb": ""})
+    assert propose(root) == []

@@ -25,8 +25,8 @@ if TYPE_CHECKING:
 
 @dataclass
 class Context:
-    target: "Target"
-    goal: "Goal"
+    target: Target
+    goal: Goal
     data: dict[str, Any] = field(default_factory=dict)
     features: dict[str, Any] = field(default_factory=dict)
     # When a Colony worker runs a tactic, the Task it's working is attached here.
@@ -37,6 +37,9 @@ class Context:
     # pure-computation tactics.
     gate: Any = None
     journal: Any = None
+    # This invocation's share of the remaining budget, in Outcome.cost units.
+    # Execution adapters pass it to their provider before starting work.
+    cost_limit: float | None = None
 
     def signature(self) -> str:
         """Stable key for the learning bucket this context belongs to.

@@ -22,8 +22,9 @@ tactics ~/code/api "add retry with backoff to the HTTP client" \
 
 Cuts a git worktree per agent, sends each a **different brief**, runs them in
 parallel, verifies each one *in its own tree* by running your check, then prints
-the scoreboard and the candidate patches. **Your repository is never written to
-unless you pass `--apply`.**
+the scoreboard and the candidate patches. **Candidate patches are applied to
+your checkout only when you pass `--apply`.** Checks and approved commands can
+have side effects; worktrees are not a security sandbox.
 
 ```
 repo    /home/you/code/api
@@ -39,7 +40,7 @@ verification (your check, re-run against each agent's own tree):
   SingleAgentNarrow  check re-run confirms it is still failing
   WriteTestFirst     check re-run confirms the fix
 
-1 candidate patch(es); your repository is untouched
+1 candidate patch(es); none applied to your repository
   from WriteTestFirst     22 diff lines  ['tests/conftest.py']
 
 apply: landed WriteTestFirst (smallest verified diff)
@@ -68,12 +69,17 @@ something that could not be caught — `kill -9`, a lost machine — are reaped 
 the start of the next run. Worktrees you added yourself, and any a second
 `tactics` run is still working in, are never touched.
 
-Three postures, and the default is the careful one: agents edit and run commands
-freely inside their own worktrees, but anything irreversible — a push, an
-`rm -rf`, a tool nobody classified — is escalated, which means a prompt if you
-are at a terminal and a refusal if you are not. `--yes` approves everything
-(still inside the worktrees); `--dry-run` means the agents may read and reason
-but cannot write a byte.
+Three postures: by default, file edits inside the checkout auto-approve. Every
+shell command, edit outside the checkout (including symlink escapes), edit to
+Git metadata, and unknown tool requires approval: a prompt at a terminal, a
+refusal otherwise. Shell commands include test runners, because tests execute
+arbitrary code. `--yes` explicitly approves all tool calls; `--dry-run` denies
+agent writes and shell commands.
+
+Git worktrees separate candidate changes; they are **not a security sandbox**.
+Approved commands run with your account's filesystem and network access. Use an
+OS/container sandbox for untrusted repositories. The framework still runs your
+verification command and writes its own artifacts, even under `--dry-run`.
 
 The `--check` command *is* the reward, so the CLI echoes it back and warns about
 the two ways it silently measures the wrong thing: a `src/` layout with no
@@ -202,8 +208,14 @@ it. That's this framework. So don't compete with the harness; govern it.
 - The gate rides the SDK's **PreToolUse hook**, so every write, Bash command and
   unknown tool is decided by *your* gate and lands in *your* journal. `DryRun`
   becomes a colony that cannot write a byte — including inside subagents.
-- **`Budget(max_cost=5.00)`** is a real dollar ceiling, read from the run's
-  reported cost.
+- **`Budget(max_cost=5.00)`** splits the remaining dollar allowance across the
+  next batch and passes each share as the SDK's `max_budget_usd`. The scribe
+  uses the remainder and its cost is charged too; exhausted budgets skip it.
+  SDK versions missing required budget, environment, or hook support are refused.
+  This is a provider spending threshold, **not a billing guarantee**: in-flight
+  requests can overshoot. Custom tactics/runners must honor `Context.cost_limit`;
+  the generic loop can only account for costs they report. Cost-limited learning
+  requires `SdkClient`; other clients are skipped rather than run without a cap.
 - **Fan-out**: each ant gets its own git worktree, verifies in its own tree, and
   its work comes back as a `Patch`. `ApplyBestPatch` re-verifies every candidate
   against current HEAD and lands the winner through the gate.
@@ -360,3 +372,23 @@ Core engine, colony, trust layer, LLM layer and verbal memory are built, tested
 (370 tests), and proven to learn. Six playbooks ship: agent-sdk, trading,
 repo-health, focumate, lead-finder and code-review. Progress and the full
 architecture notes are in `CLAUDE.md`.
+
+## Measure agents and verify requested behavior
+
+Run the offline benchmark wiring check with:
+
+```bash
+python -m tactics.benchmark --self-test --output /tmp/tactics-reference.jsonl
+```
+
+For actual model measurements, use `--live` with an authenticated SDK. The
+versioned starter suite covers a bug fix, feature, and refactor across all four
+briefs, reporting independent success, regressions, cost, and runtime. Reference
+self-test scores are labeled separately and are not model-performance results.
+
+The CLI now rejects weakened tests and test/build-configuration changes. On an
+already-green repository it requires behavior evidence before treating a patch
+as successful or applying it. Use `--acceptance-check 'COMMAND'` for an
+independent task-specific check and repeat `--allow-path 'GLOB'` to constrain
+changed files. See [evaluation and verification](docs/agent-evaluation.md) for
+commands, artifact formats, policy details, and limitations.

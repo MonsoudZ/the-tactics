@@ -24,11 +24,10 @@ migrations, and dropped when the ant is released.
 
 from __future__ import annotations
 
-import os
 import re
 import subprocess
 import uuid
-from typing import Callable
+from collections.abc import Callable
 
 from .agent_sdk import Resource
 
@@ -42,7 +41,7 @@ _SAFE_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
 def _psql(sql: str, *, database: str = "postgres", timeout: int = 120) -> tuple[int, str]:
     try:
         done = subprocess.run(["psql", "-d", database, "-v", "ON_ERROR_STOP=1", "-c", sql],
-                              capture_output=True, text=True, timeout=timeout)
+                              capture_output=True, text=True, timeout=timeout, check=False)
         return done.returncode, (done.stdout or "") + (done.stderr or "")
     except (OSError, subprocess.SubprocessError) as exc:
         return 1, repr(exc)

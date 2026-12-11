@@ -8,10 +8,7 @@ the first live survey of this repo produced.
 
 from __future__ import annotations
 
-import pathlib
-
 from tactics.playbooks.survey import (
-    Candidate,
     code_files,
     find_deep_nesting,
     find_duplication,

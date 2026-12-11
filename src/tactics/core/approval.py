@@ -25,8 +25,9 @@ trail shows exactly what was committed, held, or skipped.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any
 
 
 @dataclass
@@ -48,10 +49,10 @@ class GateResult:
 
 class ApprovalGate(ABC):
     @abstractmethod
-    def decide(self, proposal: Proposal, ctx) -> bool:  # noqa: ANN001
+    def decide(self, proposal: Proposal, ctx) -> bool:
         """Return True to allow the proposal's commit to run."""
 
-    def submit(self, proposal: Proposal, ctx=None) -> GateResult:  # noqa: ANN001
+    def submit(self, proposal: Proposal, ctx=None) -> GateResult:
         journal = getattr(ctx, "journal", None)
         approved = self.decide(proposal, ctx)
         if not approved:
@@ -65,14 +66,14 @@ class ApprovalGate(ABC):
 
 
 class AutoApprove(ApprovalGate):
-    def decide(self, proposal: Proposal, ctx) -> bool:  # noqa: ANN001
+    def decide(self, proposal: Proposal, ctx) -> bool:
         return True
 
 
 class DryRun(ApprovalGate):
     """Never commit — record intentions so you can review what the colony wanted."""
 
-    def decide(self, proposal: Proposal, ctx) -> bool:  # noqa: ANN001
+    def decide(self, proposal: Proposal, ctx) -> bool:
         return False
 
 
@@ -82,7 +83,7 @@ class CallbackGate(ApprovalGate):
     def __init__(self, fn: Callable[[Proposal, Any], bool]) -> None:
         self._fn = fn
 
-    def decide(self, proposal: Proposal, ctx) -> bool:  # noqa: ANN001
+    def decide(self, proposal: Proposal, ctx) -> bool:
         return bool(self._fn(proposal, ctx))
 
 
@@ -101,7 +102,7 @@ class PolicyGate(ApprovalGate):
         self._escalate = escalate
         self._allow_risk = set(allow_risk)
 
-    def decide(self, proposal: Proposal, ctx) -> bool:  # noqa: ANN001
+    def decide(self, proposal: Proposal, ctx) -> bool:
         if proposal.reversible and proposal.risk in self._allow_risk:
             return True
         return False if self._escalate is None else bool(self._escalate(proposal, ctx))

@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Callable
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:  # avoid import cycle; Context only needed for typing
     from .context import Context
 
 
-def _never(_: "Context") -> bool:
+def _never(_: Context) -> bool:
     return False
 
 
@@ -25,8 +26,8 @@ class Goal:
 
     name: str
     description: str = ""
-    is_satisfied: Callable[["Context"], bool] = field(default=_never, repr=False)
+    is_satisfied: Callable[[Context], bool] = field(default=_never, repr=False)
     metric: str | None = None  # optional key in Outcome.metrics worth tracking
 
-    def satisfied_by(self, ctx: "Context") -> bool:
+    def satisfied_by(self, ctx: Context) -> bool:
         return bool(self.is_satisfied(ctx))

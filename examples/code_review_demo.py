@@ -18,10 +18,10 @@ from tactics.playbooks.repo_health import CodeRepo
 
 # What Claude would return per file (scripted for an offline demo).
 SCRIPT = [
-    '{"findings": ['
+    ('{"findings": ['
     '{"severity": "high", "kind": "security", "line": 3, "message": "SQL built via string interpolation — injection risk"},'
     '{"severity": "medium", "kind": "dead_code", "line": 7, "message": "helper() is never called"}'
-    '], "summary": "One injection risk and some dead code."}',
+    '], "summary": "One injection risk and some dead code."}'),
     '{"findings": [], "summary": "Clean — clear names, no obvious issues."}',
 ]
 

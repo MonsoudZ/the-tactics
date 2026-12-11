@@ -21,7 +21,6 @@ from tactics import (
 )
 from tactics.core.tactic import FunctionTactic
 
-
 # --- tiny fixtures -----------------------------------------------------------
 
 
@@ -225,7 +224,7 @@ def test_learning_carries_across_runs_via_shared_memory():
     sig_runs = [k for k in memory.snapshot()]
     assert sig_runs  # something was learned
     # the good tactic should have a higher mean reward in every learned bucket
-    for sig, table in memory.snapshot().items():
+    for table in memory.snapshot().values():
         if "good" in table and "bad" in table:
             assert table["good"]["total_reward"] >= table["bad"]["total_reward"]
 

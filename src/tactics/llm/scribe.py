@@ -74,7 +74,7 @@ class Scribe:
 
     # --- evidence assembly ----------------------------------------------------
 
-    def build_prompt(self, result, playbook: str | None) -> str:  # noqa: ANN001
+    def build_prompt(self, result, playbook: str | None) -> str:
         goal = getattr(result, "goal", None)
         goal_name = getattr(goal, "name", "(unknown)")
         summary = result.summary() if hasattr(result, "summary") else repr(result)
@@ -101,7 +101,7 @@ class Scribe:
 
     # --- the one job ------------------------------------------------------------
 
-    def distill(self, result, *, playbook: str | None = None) -> list[Lesson]:  # noqa: ANN001
+    def distill(self, result, *, playbook: str | None = None) -> list[Lesson]:
         """Turn a finished run into recorded lessons. Failure records nothing."""
         goal = getattr(result, "goal", None)
         goal_name = getattr(goal, "name", None)
@@ -114,7 +114,7 @@ class Scribe:
                 max_tokens=self.max_tokens,
             )
             data = extract_json(resp.text)
-        except Exception:  # no lesson beats a fabricated lesson — fail silent
+        except Exception:  # noqa: BLE001 - no lesson beats a fabricated lesson — fail silent
             if journal:
                 journal.record("scribe.failed")
             return []

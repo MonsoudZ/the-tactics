@@ -48,7 +48,7 @@ class LLMCritic(Critic):
         self.system = system or self.SYSTEM
         self.max_tokens = max_tokens
 
-    def build_prompt(self, outcome, ctx) -> str:  # noqa: ANN001
+    def build_prompt(self, outcome, ctx) -> str:
         task = getattr(ctx, "task", None)
         task_desc = getattr(task, "description", "(no task)") if task else "(no task)"
         return (
@@ -61,7 +61,7 @@ class LLMCritic(Critic):
             '{"accepted": <bool>, "reason": "<short reason>"}'
         )
 
-    def verify(self, outcome, ctx) -> Verdict:  # noqa: ANN001
+    def verify(self, outcome, ctx) -> Verdict:
         try:
             resp = self.client.complete(
                 self.build_prompt(outcome, ctx),
@@ -74,5 +74,5 @@ class LLMCritic(Critic):
             data = extract_json(resp.text)
             return Verdict(accepted=bool(data.get("accepted", False)),
                            reason=str(data.get("reason", "")))
-        except Exception as exc:  # fail-closed: a broken verifier rejects, never rubber-stamps
+        except Exception as exc:  # noqa: BLE001 - fail-closed: a broken verifier rejects, never rubber-stamps
             return Verdict(accepted=False, reason=f"verifier error: {exc!r}")

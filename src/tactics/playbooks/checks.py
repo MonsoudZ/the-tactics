@@ -258,7 +258,7 @@ def attempt(root: str, check: Check, *, timeout: int = 900) -> Attempt:
     started = time.time()
     try:
         done = subprocess.run(check.argv, cwd=root, capture_output=True,
-                              text=True, timeout=timeout)
+                              text=True, timeout=timeout, check=False)
         code, output = done.returncode, (done.stdout or "") + (done.stderr or "")
     except subprocess.TimeoutExpired:
         code, output = 1, f"timed out after {timeout}s"

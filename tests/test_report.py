@@ -134,7 +134,6 @@ def test_the_routes_define_the_features_and_the_rest_attaches(tmp_path):
     })
     report = inventory(root, routes=False)
     report.features = []                     # no routes booted, so group by hand
-    feature = Feature(name="tasks")
     assert feature_name("app/services/task_update_service.rb").startswith("task")
 
     # With a route present, the services land under it rather than beside it.

@@ -17,9 +17,8 @@ import math
 import os
 import tempfile
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass
-from collections.abc import Callable
 from typing import Any, Protocol
 
 

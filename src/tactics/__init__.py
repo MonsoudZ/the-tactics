@@ -29,7 +29,6 @@ from .core.budget import Budget
 from .core.context import Context
 from .core.credit import CreditAssigner, DiscountedReturn, ImmediateCredit, Record, TrajectoryStep
 from .core.engine import Agent, RunResult, Step
-from .env import load_env
 from .core.estimator import (
     Estimate,
     Estimator,
@@ -61,6 +60,7 @@ from .core.outcome import Outcome
 from .core.policy import EpsilonGreedyPolicy, Policy, UCBPolicy, WithoutReplacement
 from .core.tactic import FunctionTactic, Tactic
 from .core.target import Target
+from .env import load_env
 
 __all__ = [
     "Agent",
@@ -73,33 +73,30 @@ __all__ = [
     "DiscountedReturn",
     "DryRun",
     "Entry",
+    "EpsilonGreedyPolicy",
     "Estimate",
     "Estimator",
-    "EpsilonGreedyPolicy",
     "Event",
     "ExactEstimator",
     "FunctionTactic",
     "GateResult",
     "Goal",
     "ImmediateCredit",
-    "InMemoryStore",
     "InMemoryLessons",
+    "InMemoryStore",
     "Journal",
-    "JsonlLessons",
-    "Lesson",
-    "LessonStore",
     "JsonRecencyStore",
     "JsonStore",
     "JsonTimeDecayStore",
-    "load_env",
-    "render_lessons",
+    "JsonlLessons",
+    "Lesson",
+    "LessonStore",
     "MemoryStore",
     "Outcome",
     "Policy",
     "PolicyGate",
     "Proposal",
     "RecencyStore",
-    "TimeDecayStore",
     "Record",
     "RunResult",
     "SimilarityEstimator",
@@ -107,10 +104,13 @@ __all__ = [
     "Tactic",
     "TacticStats",
     "Target",
+    "TimeDecayStore",
     "TrajectoryStep",
     "UCBPolicy",
     "WithoutReplacement",
     "feature_similarity",
+    "load_env",
+    "render_lessons",
 ]
 
 __version__ = "0.4.0"

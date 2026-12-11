@@ -23,7 +23,6 @@ from tactics import (
 )
 from tactics.colony import Colony, FunctionPlanner
 
-
 # --- fixtures ----------------------------------------------------------------
 
 
@@ -220,3 +219,45 @@ def test_recency_rejects_bad_decay():
         RecencyStore(decay=0.0)
     with pytest.raises(ValueError):
         RecencyStore(decay=1.5)
+
+
+@pytest.mark.parametrize("amount", [-1, float("nan"), float("inf")])
+def test_invalid_cost_budgets_are_rejected(amount):
+    with pytest.raises(ValueError, match="finite and non-negative"):
+        Budget(max_cost=amount)
+
+
+def test_parallel_workers_share_remaining_allowance_before_dispatch():
+    seen = []
+
+    class SpendAllowance(Tactic):
+        def execute(self, ctx):
+            seen.append(ctx.cost_limit)
+            return Outcome(success=True, reward=0, cost=ctx.cost_limit)
+
+    def plan(goal, board, target):
+        if not board.tasks:
+            for i in range(3):
+                board.post_task(str(i))
+
+    budget = Budget(max_cost=1)
+    budget.spend(0.25)
+    colony = Colony(Counter(), [SpendAllowance()], FunctionPlanner(plan),
+                    budget=budget, max_workers=3, max_rounds=2)
+    colony.run(Goal(name="g"))
+    assert seen == [0.25, 0.25, 0.25]
+    assert budget.spent == 1
+    assert budget.remaining_cost == 0
+
+
+def test_serial_agent_receives_reduced_allowance_on_each_step():
+    seen = []
+
+    class SpendHalf(Tactic):
+        def execute(self, ctx):
+            seen.append(ctx.cost_limit)
+            return Outcome(success=True, reward=0, cost=ctx.cost_limit / 2)
+
+    agent = Agent(Counter(), [SpendHalf()], budget=Budget(max_cost=1), max_steps=3)
+    agent.pursue(Goal(name="g"))
+    assert seen == [1, 0.5, 0.25]

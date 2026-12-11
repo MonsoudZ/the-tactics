@@ -19,9 +19,9 @@ and (optionally) a Critic; the colony machinery never changes.
 """
 
 from .blackboard import Blackboard, Finding, Task
+from .colony import Colony, ColonyResult
 from .critic import AcceptCritic, Critic, FunctionCritic, Verdict
 from .planner import FunctionPlanner, Planner, SingleTaskPlanner
-from .colony import Colony, ColonyResult
 
 __all__ = [
     "AcceptCritic",

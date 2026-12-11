@@ -54,7 +54,7 @@ def rails_checks(*, test_cmd: list[str] | None = None) -> list[Tactic]:
     ]
 
 
-def build_rails_audit(target, *, checks: list[Tactic] | None = None, **kw):  # noqa: ANN001
+def build_rails_audit(target, *, checks: list[Tactic] | None = None, **kw):
     return build_audit_colony(target, tactics=checks or rails_checks(), **kw)
 
 
@@ -70,5 +70,5 @@ def swift_checks(*, test_cmd: list[str] | None = None, lint: bool = True) -> lis
     return checks
 
 
-def build_swift_audit(target, *, checks: list[Tactic] | None = None, **kw):  # noqa: ANN001
+def build_swift_audit(target, *, checks: list[Tactic] | None = None, **kw):
     return build_audit_colony(target, tactics=checks or swift_checks(), **kw)

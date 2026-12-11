@@ -31,9 +31,8 @@ def _junit_runner(tests, failures=0, errors=0, skipped=0):
 
 def _ctx_for(target, check):
     # Build a Context the way the colony would, with a task naming the check.
-    from tactics.colony.blackboard import Task
-
     from tactics import Context, Goal
+    from tactics.colony.blackboard import Task
 
     return Context(target=target, goal=Goal(name="g"), task=Task(id="t", description="", payload={"check": check}))
 

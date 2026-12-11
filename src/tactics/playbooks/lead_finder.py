@@ -27,8 +27,9 @@ from __future__ import annotations
 
 import csv
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any
 
 from ..colony import Colony, FunctionCritic, FunctionPlanner, Verdict
 from ..core.approval import ApprovalGate, DryRun, Proposal
@@ -441,7 +442,7 @@ class WorkLead(Tactic):
         self.drafter = drafter
         self.min_weakness = min_weakness
 
-    def execute(self, ctx) -> Outcome:  # noqa: ANN001
+    def execute(self, ctx) -> Outcome:
         url = ctx.task.payload["url"]
         site = ctx.target.sites[url]
         weakness = float(self.scorer(site))
@@ -480,7 +481,7 @@ class WorkLead(Tactic):
 # --- planner & critic --------------------------------------------------------
 
 
-def lead_planner(goal: Goal, board, target) -> list:  # noqa: ANN001
+def lead_planner(goal: Goal, board, target) -> list:
     if board.tasks:
         return []
     return [
@@ -492,7 +493,7 @@ def lead_planner(goal: Goal, board, target) -> list:  # noqa: ANN001
 def quality_critic(min_reward: float = 0.25) -> FunctionCritic:
     """Trust only strong leads with a solid hook; reject weak/thin ones."""
 
-    def check(outcome: Outcome, ctx) -> Verdict:  # noqa: ANN001
+    def check(outcome: Outcome, ctx) -> Verdict:
         ok = outcome.success and outcome.reward >= min_reward
         return Verdict(accepted=ok, reason="good lead + hook" if ok else "weak lead or thin hook")
 

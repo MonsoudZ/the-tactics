@@ -73,7 +73,7 @@ class Agent:
 
     def __init__(
         self,
-        target,  # noqa: ANN001 - any Target
+        target,
         tactics: Sequence[Tactic],
         policy: Policy | None = None,
         memory: MemoryStore | None = None,
@@ -101,6 +101,7 @@ class Agent:
         return Context(
             target=self.target, goal=goal, data=data, features=features,
             gate=self.gate, journal=self.journal,
+            cost_limit=self.budget.remaining_cost if self.budget else None,
         )
 
     def _write(self, records: list[Record]) -> None:
@@ -113,7 +114,7 @@ class Agent:
     def _safe_execute(self, tactic: Tactic, ctx: Context) -> Outcome:
         try:
             return tactic.execute(ctx)
-        except Exception as exc:  # failure isolation: one bad tactic can't crash the run
+        except Exception as exc:  # noqa: BLE001 - failure isolation: one bad tactic can't crash the run
             self.journal.record("error", tactic=tactic.name, error=repr(exc))
             return Outcome.failed(exc)
 

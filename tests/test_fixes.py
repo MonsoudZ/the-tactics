@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-
 from tactics import Agent, AutoApprove, DryRun, Goal
 from tactics.playbooks.repo_health import CodeRepo, UntrackFile
 

@@ -12,7 +12,6 @@ findings into ``Outcome.metrics``).
 
 from __future__ import annotations
 
-
 from ..core.lessons import LessonStore, render_lessons
 from ..core.outcome import Outcome
 from ..core.tactic import Tactic
@@ -62,13 +61,13 @@ class LLMTactic(Tactic):
         self.lessons = lessons
         self.lesson_limit = lesson_limit
 
-    def build_prompt(self, ctx) -> str:  # noqa: ANN001
+    def build_prompt(self, ctx) -> str:
         raise NotImplementedError("LLMTactic subclasses must implement build_prompt()")
 
-    def _cost(self, resp) -> float:  # noqa: ANN001
+    def _cost(self, resp) -> float:
         return self.cost_per_call if self.cost_per_call is not None else float(resp.tokens)
 
-    def interpret(self, data: dict, resp, ctx) -> Outcome:  # noqa: ANN001
+    def interpret(self, data: dict, resp, ctx) -> Outcome:
         return Outcome(
             success=bool(data.get("success", False)),
             reward=float(data.get("reward", 0.0)),
@@ -77,7 +76,7 @@ class LLMTactic(Tactic):
             notes=str(data.get("notes", "")),
         )
 
-    def _with_lessons(self, prompt: str, ctx) -> str:  # noqa: ANN001
+    def _with_lessons(self, prompt: str, ctx) -> str:
         """Prepend relevant past lessons — the verbal memory — to the prompt."""
         if self.lessons is None:
             return prompt
@@ -91,7 +90,7 @@ class LLMTactic(Tactic):
         )
         return f"{block}\n\n{prompt}" if block else prompt
 
-    def execute(self, ctx) -> Outcome:  # noqa: ANN001
+    def execute(self, ctx) -> Outcome:
         prompt = self._with_lessons(self.build_prompt(ctx), ctx)
         resp = self.client.complete(
             prompt, system=self.system, schema=self.SCHEMA, max_tokens=self.max_tokens

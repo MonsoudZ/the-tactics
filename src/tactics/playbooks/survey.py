@@ -36,8 +36,8 @@ import hashlib
 import os
 import re
 from collections import defaultdict
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-from typing import Callable, Iterable
 
 # Text files worth reading. Everything else is noise or binary.
 CODE_SUFFIXES = (".py", ".rb", ".js", ".jsx", ".ts", ".tsx", ".go", ".rs", ".java",
@@ -178,7 +178,7 @@ def _blocks(text: str, window: int) -> Iterable[tuple[str, int]]:
     """Normalised sliding windows of non-trivial lines, with their start line."""
     lines = [(i, ln.strip()) for i, ln in enumerate(text.splitlines(), 1)]
     lines = [(i, ln) for i, ln in lines if ln and not _TRIVIAL.match(ln)]
-    for start in range(0, max(0, len(lines) - window + 1)):
+    for start in range(max(0, len(lines) - window + 1)):
         chunk = lines[start:start + window]
         digest = hashlib.sha1("\n".join(ln for _, ln in chunk).encode()).hexdigest()
         yield digest, chunk[0][0]
@@ -254,8 +254,8 @@ CONVENTION_SUFFIXES = ("Controller", "Job", "Mailer", "Serializer", "Channel",
                        "Policy", "Middleware", "Migration", "Helper")
 
 _DEF = {
-    ".py": re.compile(r"^\s*(?:def|class)\s+([A-Za-z_]\w*)", re.M),
-    ".rb": re.compile(r"^\s*(?:def|class|module)\s+([A-Za-z_]\w*)", re.M),
+    ".py": re.compile(r"^\s*(?:def|class)\s+([A-Za-z_]\w*)", re.MULTILINE),
+    ".rb": re.compile(r"^\s*(?:def|class|module)\s+([A-Za-z_]\w*)", re.MULTILINE),
 }
 
 
