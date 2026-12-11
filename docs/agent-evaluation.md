@@ -47,7 +47,8 @@ prevents ordinary test editing from changing the evaluator; it does not claim
 protection against arbitrary hostile code in the same OS account/process tree.
 
 A successful trial must have a nonempty patch, a passing public suite, passing
-independent acceptance and regression checks, and no patch-integrity issues.
+independent acceptance and regression checks, no patch-integrity issues, and
+no reported agent execution error.
 An agent saying “done” is never sufficient. Baseline validation ensures that
 regression checks pass before work and acceptance checks fail before work.
 
@@ -60,7 +61,8 @@ The output path must be new; existing results are not overwritten.
   token counts, changed files, errors, and evaluation output.
 - `results.jsonl.patches/`: candidate diffs, including failed candidates.
 - `results.jsonl.summary.json`: per-brief success/regression rates, mean runtime,
-  total cost, cost per success, and scheduled/completed/unrun counts.
+  total cost, cost per success, scheduled/completed/unrun counts, behavior pass
+  rates, policy failure counts, and failure categories.
 
 Records include the seed, requested and reported models, SDK/Python versions,
 fixture digest, framework-source digest, budgets, and turn limit. Runtime includes
@@ -74,6 +76,39 @@ Use several repetitions before comparing briefs. Compare success and regressions
 first, then cost per success and runtime. A lower price on failing attempts is
 not an improvement. Add tasks in `tactics/benchmark_cases.py`, with independent
 acceptance/regression checks and a reference solution, to expand the suite.
+
+### Diagnose an existing run without model usage
+
+```sh
+python -m tactics.benchmark --summarize /tmp/tactics-live-01.jsonl
+```
+
+This prints a JSON report using only recorded results. It requires no SDK or
+authentication, runs no candidate code, and leaves the JSONL, patches, and original
+summary untouched. It also works with suite version 1 records and retains their
+original suite/framework metadata and success decisions. Mixed run metadata and
+malformed records are rejected. Only completed trials are counted: the JSONL
+cannot establish how many trials were originally scheduled or left unrun.
+
+- `behavior_passed` means the independent acceptance/regression checks and the
+  public suite all passed. It describes observed checks, not proven correctness.
+- `policy_passed` means no recorded integrity or scope issues. Neither flag by
+  itself means successful delivery. Missing check data is unknown (`null`), and
+  summary denominators include only trials with the necessary recorded data.
+- `failure_categories` distinguishes scope violations, existing-test changes,
+  failing checks, budget exhaustion, other execution errors, and empty patches.
+  Categories can overlap: a budget error can accompany a real implementation
+  failure. `failure_details` retains the notes and patch paths for review.
+
+Suite version 2 makes the task contract explicit: implementation edits belong in
+`app.py`; new tests belong in new `tests/test_*.py` files, with existing tests and
+configuration preserved. The integrity policy has not been relaxed. A rejected
+existing-test edit needs patch review; its rejection alone does not show that a
+test was weakened. The deduplication oracle now also checks lists, sets, and
+equality across sets and frozensets. Reported SDK errors prevent success even if
+the candidate checks pass. The suite digest includes the task contract as well
+as fixtures. Treat version 2 as a new baseline; do not pool its scores with
+version 1. Offline reporting does not re-evaluate old candidates against new checks.
 
 ## Stronger checks for your repository
 

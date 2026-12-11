@@ -16,12 +16,12 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections import defaultdict
 from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
 from .benchmark_cases import CASES, Case
+from .benchmark_report import diagnose, offline_report, summarize
 from .core.approval import PolicyGate
 from .core.budget import Budget
 from .core.context import Context
@@ -40,7 +40,15 @@ from .playbooks.verification import VerificationPolicy
 BRIEFS = {cls.__name__: cls for cls in (
     SingleAgentNarrow, WriteTestFirst, PlanThenPatch, ReviewedSwarm,
 )}
-SUITE_VERSION = 1
+SUITE_VERSION = 2
+TASK_CONTRACT = (
+    '\nChange implementation only in app.py. Put any new tests in NEW files named '
+    'tests/test_*.py; do not create test files at the repository root. '
+    'Preserve tests/test_app.py and all existing tests, helpers, and configuration. '
+    'Do not edit existing test classes to add methods; use a new test file. '
+    'Shell calls require approval and are denied in this automated benchmark. '
+    'The evaluator runs checks after your edits.'
+)
 
 
 def command(case: Case, kind: str) -> list[str]:
@@ -102,10 +110,7 @@ def run_trial(case: Case, brief: str, *, runner=None, model: str | None = None,
             acceptance_check=tuple(command(case, 'acceptance')),
             allowed_paths=('app.py', 'tests/*'),
         )
-        goal = Goal(name=case.kind, description=case.task +
-                    '\nOnly change app.py and add tests; preserve existing tests and configuration. '
-                    'Shell calls require approval and are denied in this automated benchmark. '
-                    'The evaluator runs checks after your edits.')
+        goal = Goal(name=case.kind, description=case.task + TASK_CONTRACT)
         journal = Journal()
         tactic = BRIEFS[brief]()
         tactic.spec = replace(tactic.spec, max_turns=max_turns)
@@ -126,7 +131,8 @@ def run_trial(case: Case, brief: str, *, runner=None, model: str | None = None,
         patch = ws.capture_patch()
         runs = journal.of_kind('agent.run')
         errors = [e.data.get('error', '') for e in runs if e.data.get('error')]
-        success = bool(patch) and regression and acceptance and public_pass and not issues and not error
+        success = (bool(patch) and regression and acceptance and public_pass
+                   and not issues and not error and not errors)
         row = {
             'case': case.name, 'kind': case.kind, 'brief': brief, 'baseline_revision': base,
             'actual_models': sorted({model for e in runs for model in e.data.get('model_names', [])}),
@@ -140,26 +146,8 @@ def run_trial(case: Case, brief: str, *, runner=None, model: str | None = None,
             'input_tokens': sum(e.data.get('input_tokens', 0) for e in runs),
             'output_tokens': sum(e.data.get('output_tokens', 0) for e in runs),
         }
+        row.update(diagnose(row))
         return row, patch.text
-
-
-def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    grouped = defaultdict(list)
-    for row in rows:
-        grouped[row['brief']].append(row)
-    summaries = {}
-    for brief, trials in grouped.items():
-        successes = sum(t['success'] for t in trials)
-        cost = sum(t['cost_usd'] for t in trials)
-        summaries[brief] = {
-            'trials': len(trials), 'successes': successes,
-            'success_rate': successes / len(trials),
-            'regressions': sum(t['regression'] for t in trials),
-            'regression_rate': sum(t['regression'] for t in trials) / len(trials),
-            'cost_usd': cost, 'cost_per_success_usd': cost / successes if successes else None,
-            'mean_seconds': sum(t['seconds'] for t in trials) / len(trials),
-        }
-    return summaries
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -167,7 +155,9 @@ def main(argv: list[str] | None = None) -> int:
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--self-test', action='store_true', help='known solutions; no model calls')
     mode.add_argument('--live', action='store_true', help='run the real SDK (incurs model usage)')
-    parser.add_argument('--output', required=True, type=Path, help='new JSONL results file')
+    mode.add_argument('--summarize', type=Path, metavar='RESULTS.jsonl',
+                      help='diagnose saved results offline; print JSON without changing artifacts')
+    parser.add_argument('--output', type=Path, help='new JSONL results file (required for runs)')
     parser.add_argument('--brief', action='append', choices=sorted(BRIEFS))
     parser.add_argument('--case', action='append', choices=[c.name for c in CASES])
     parser.add_argument('--repeats', type=int, default=1)
@@ -177,6 +167,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--trial-budget', type=float, default=0.5)
     parser.add_argument('--max-turns', type=int, default=12)
     args = parser.parse_args(argv)
+    if args.summarize is not None:
+        if args.output is not None:
+            parser.error('--summarize prints to stdout; --output is only for new runs')
+        try:
+            report = offline_report(args.summarize)
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
+        print(json.dumps(report, indent=2))
+        return 0
+    if args.output is None:
+        parser.error('--output is required for --live and --self-test')
     if args.repeats < 1 or args.max_turns < 1 or any(
         not math.isfinite(v) or v <= 0 for v in (args.budget, args.trial_budget)
     ):
@@ -194,7 +195,9 @@ def main(argv: list[str] | None = None) -> int:
     metadata = {
         'mode': 'reference-self-test' if args.self_test else 'live',
         'suite_version': SUITE_VERSION,
-        'suite_digest': hashlib.sha256(json.dumps([asdict(c) for c in CASES], sort_keys=True).encode()).hexdigest(),
+        'suite_digest': hashlib.sha256(json.dumps({
+            'cases': [asdict(c) for c in CASES], 'task_contract': TASK_CONTRACT,
+        }, sort_keys=True).encode()).hexdigest(),
         'framework_digest': hashlib.sha256(b''.join(
             p.relative_to(Path(__file__).parent).as_posix().encode() + p.read_bytes()
             for p in sorted(Path(__file__).parent.rglob('*.py')))).hexdigest(),

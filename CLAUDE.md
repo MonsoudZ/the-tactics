@@ -996,3 +996,10 @@ exactly that on top of `repo_health.py`, and that is the right size for it.
   file scope. Library policy use is opt-in for compatibility with custom checks.
 - Tests-only proof excludes task gauges and first confirms a green clean base.
   These are conservative evidence checks, not an adversarial-code sandbox.
+- Benchmark suite v2 explicitly tells agents to put new tests in `tests/test_*.py`
+  and preserve existing test files. Independent deduplication checks cover lists,
+  sets, and set/frozenset equality. SDK errors prevent a successful delivery.
+- `benchmark_report.py` separates recorded behavior, policy, and execution
+  failures. `benchmark --summarize RESULTS.jsonl` diagnoses old runs offline
+  without altering their artifacts, provenance, or original success decisions.
+  Suite digests include the task contract; do not pool v1 and v2 scores.

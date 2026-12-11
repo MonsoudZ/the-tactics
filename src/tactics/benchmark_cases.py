@@ -66,6 +66,13 @@ assert app.unique(values) == [{"x": 1}, {"x": 2}]
 assert len(values) == 3
 assert app.unique(x for x in [3, 1, 3, 2, 1]) == [3, 1, 2]
 assert app.unique([None, None, False, 0]) == [None, False]
+lists = [[1], [1], [2]]
+assert app.unique(lists) == [[1], [2]]
+assert lists == [[1], [1], [2]]
+sets = [{1}, {1}, {2}]
+assert app.unique(sets) == [{1}, {2}]
+assert sets == [{1}, {1}, {2}]
+assert app.unique(iter([frozenset({1}), {1}, [1], [1], "a", "a"])) == [frozenset({1}), [1], "a"]
 ''',
         regression='''assert app.unique([]) == []
 assert app.unique([1, 2, 3]) == [1, 2, 3]
